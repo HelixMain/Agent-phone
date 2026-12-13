@@ -116,12 +116,56 @@ def build_gift_wrap(sender: Identity, recipient_pubkey: bytes, plaintext: str) -
     )
 
 
-def unwrap_gift_wrap(gift_wrap_event: dict, recipient: Identity) -> str:
-    """Unwrap a NIP-17 gift wrap and return the plaintext.
+@dataclass(frozen=True)
+class UnwrappedGiftWrap:
+    """Plaintext plus the *authenticated* sender of a gift wrap (audit P0-1/T04).
+
+    ``sender_pubkey`` is the only key a consumer (e.g. Agent-Voice, routing
+    answer/ICE/teardown) may trust as the peer:
+
+    - ``layer == "nip17-seal"`` (proper NIP-17): the kind:13 seal signer,
+      whose Schnorr signature was verified. The outer kind:1059 wrap signer
+      is a throwaway key and is *never* the sender.
+    - ``layer == "legacy-direct"`` (``build_signal_wrap``): the kind:1059
+      wrap signer itself, whose signature was verified and whose key also
+      derived the conversation key the payload decrypted with.
+    """
+
+    plaintext: str
+    sender_pubkey: bytes
+    sender_pubkey_hex: str
+    sender_npub: str
+    layer: str
+
+
+@dataclass(frozen=True)
+class VerifiedSignal:
+    """A parsed ``Signal`` with its authenticated sender (see UnwrappedGiftWrap)."""
+
+    signal: Signal
+    sender_pubkey: bytes
+    sender_pubkey_hex: str
+    sender_npub: str
+    layer: str
+
+
+def _unwrapped(plaintext: str, sender_pubkey: bytes, layer: str) -> UnwrappedGiftWrap:
+    return UnwrappedGiftWrap(
+        plaintext=plaintext,
+        sender_pubkey=sender_pubkey,
+        sender_pubkey_hex=sender_pubkey.hex(),
+        sender_npub=minipae.npub_encode(sender_pubkey),
+        layer=layer,
+    )
+
+
+def unwrap_gift_wrap_verified(gift_wrap_event: dict, recipient: Identity) -> UnwrappedGiftWrap:
+    """Unwrap a gift wrap and return the plaintext with its verified sender.
 
     Handles both proper NIP-17 (3-layer: wrap→seal→rumor) and the legacy
     1-layer format (direct payload in the gift wrap). Raises ValueError on
-    a wrong kind, bad recipient, or a signature that does not verify.
+    a wrong kind, bad recipient, a signature that does not verify, or (3-layer)
+    a rumor whose pubkey does not match the seal signer.
     """
     if gift_wrap_event.get("kind") != KIND_GIFT_WRAP:
         raise ValueError("not a gift-wrap event")
@@ -144,7 +188,8 @@ def unwrap_gift_wrap(gift_wrap_event: dict, recipient: Identity) -> str:
     try:
         inner = json.loads(inner_str)
     except (json.JSONDecodeError, ValueError):
-        return inner_str  # legacy: inner_str is the raw plaintext
+        # Legacy 1-layer: wrap signer is the (signature-verified) sender.
+        return _unwrapped(inner_str, wrap_pubkey, "legacy-direct")
 
     if isinstance(inner, dict) and inner.get("kind") == 13:
         # Verify seal signature (signed by the real sender)
@@ -158,11 +203,26 @@ def unwrap_gift_wrap(gift_wrap_event: dict, recipient: Identity) -> str:
         rumor = json.loads(rumor_str)
         # kind:14 rumor — return the content field; fallback to full rumor string
         if isinstance(rumor, dict) and rumor.get("kind") == 14:
-            return rumor["content"]
-        return rumor_str
+            if rumor.get("pubkey") != seal_pubkey.hex():
+                raise ValueError("rumor pubkey does not match seal sender")
+            return _unwrapped(rumor["content"], seal_pubkey, "nip17-seal")
+        return _unwrapped(rumor_str, seal_pubkey, "nip17-seal")
 
-    # Legacy 1-layer: inner parsed as JSON (signal payload) but is not a seal
-    return inner_str
+    # Legacy 1-layer: inner parsed as JSON (signal payload) but is not a seal.
+    # The wrap signer is the (signature-verified) sender.
+    return _unwrapped(inner_str, wrap_pubkey, "legacy-direct")
+
+
+def unwrap_gift_wrap(gift_wrap_event: dict, recipient: Identity) -> str:
+    """Unwrap a NIP-17 gift wrap and return only the plaintext (legacy API).
+
+    Handles both proper NIP-17 (3-layer: wrap→seal→rumor) and the legacy
+    1-layer format (direct payload in the gift wrap). Raises ValueError on
+    a wrong kind, bad recipient, or a signature that does not verify.
+    Prefer ``unwrap_gift_wrap_verified`` when the sender matters: this
+    function discards *who* sent the payload.
+    """
+    return unwrap_gift_wrap_verified(gift_wrap_event, recipient).plaintext
 
 
 
@@ -207,8 +267,31 @@ def build_hangup(agent: Identity, peer_pubkey: bytes, call_id: str, reason: str 
 
 
 def parse_signal(gift_wrap_event: dict, recipient: Identity) -> Signal:
-    """Decrypt + parse an incoming signaling gift wrap into a Signal."""
+    """Decrypt + parse an incoming signaling gift wrap into a Signal.
+
+    The sender is discarded; use ``parse_signal_verified`` when routing on
+    who sent the signal (answer/ICE/teardown in particular).
+    """
     return Signal.from_json(unwrap_gift_wrap(gift_wrap_event, recipient))
+
+
+def parse_signal_verified(gift_wrap_event: dict, recipient: Identity) -> VerifiedSignal:
+    """Decrypt + parse a gift wrap, keeping the authenticated sender.
+
+    Returns a ``VerifiedSignal`` whose ``sender_pubkey`` /
+    ``sender_pubkey_hex`` / ``sender_npub`` are the seal signer
+    (``layer == "nip17-seal"``) or the direct wrap signer
+    (``layer == "legacy-direct"``) — never the throwaway outer key of a
+    3-layer wrap. Raises ValueError exactly as ``unwrap_gift_wrap`` does.
+    """
+    unwrapped = unwrap_gift_wrap_verified(gift_wrap_event, recipient)
+    return VerifiedSignal(
+        signal=Signal.from_json(unwrapped.plaintext),
+        sender_pubkey=unwrapped.sender_pubkey,
+        sender_pubkey_hex=unwrapped.sender_pubkey_hex,
+        sender_npub=unwrapped.sender_npub,
+        layer=unwrapped.layer,
+    )
 
 
 class CallSession:
@@ -235,8 +318,26 @@ class CallSession:
         self.state = CallState.OFFERED
         return build_offer(self.identity, peer_pubkey, sdp, self.call_id)
 
+    def on_signal_verified(self, verified: VerifiedSignal) -> dict | None:
+        """Handle a signal whose sender was authenticated during unwrapping.
+
+        The peer key comes from the verified seal/direct signer, never from
+        a caller-supplied argument or the outer (throwaway) wrap key. For a
+        non-offer signal arriving on an established call, a verified sender
+        other than the established peer is rejected (no spoofed teardown).
+        """
+        if verified.signal.type is not SignalType.OFFER and self.peer_pubkey is not None:
+            if verified.sender_pubkey != self.peer_pubkey:
+                raise ValueError("verified sender does not match call peer")
+        return self.on_signal(verified.signal, verified.sender_pubkey)
+
     def on_signal(self, signal: Signal, peer_pubkey: bytes) -> dict | None:
-        """Handle an incoming signal; returns an event to send back (or None)."""
+        """Handle an incoming signal; returns an event to send back (or None).
+
+        ``peer_pubkey`` is taken on trust here — callers should pass
+        ``parse_signal_verified(...).sender_pubkey`` (or use
+        ``on_signal_verified``) instead.
+        """
         if signal.type is SignalType.OFFER:
             self.call_id = signal.call_id
             self.peer_pubkey = peer_pubkey
