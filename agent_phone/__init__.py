@@ -16,12 +16,14 @@ without changing the telecom stack.
 __version__ = "0.1.0"
 
 from .identity import Identity, build_metadata_event, build_binding_engram  # Identity.birth() also available
+from .verify import InvalidEventError, VerifiedEvent, verify_event
 from .signaling import (
     SignalType,
     CallState,
     UnwrappedGiftWrap,
     VerifiedSignal,
     build_gift_wrap,
+    build_signal_wrap,
     unwrap_gift_wrap,
     unwrap_gift_wrap_verified,
     build_offer,
@@ -118,6 +120,9 @@ from .ip_root import (
 
 __all__ = [
     "Identity",
+    "InvalidEventError",
+    "VerifiedEvent",
+    "verify_event",
     "build_metadata_event",
     "build_binding_engram",
     "SignalType",
@@ -125,6 +130,7 @@ __all__ = [
     "UnwrappedGiftWrap",
     "VerifiedSignal",
     "build_gift_wrap",
+    "build_signal_wrap",
     "unwrap_gift_wrap",
     "unwrap_gift_wrap_verified",
     "build_offer",

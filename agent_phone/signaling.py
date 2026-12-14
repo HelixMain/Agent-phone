@@ -23,6 +23,7 @@ from enum import Enum
 import minipae
 
 from .identity import Identity
+from .verify import InvalidEventError, VerifiedEvent, verify_event
 
 KIND_GIFT_WRAP = 1059
 
@@ -170,15 +171,15 @@ def unwrap_gift_wrap_verified(gift_wrap_event: dict, recipient: Identity) -> Unw
     if gift_wrap_event.get("kind") != KIND_GIFT_WRAP:
         raise ValueError("not a gift-wrap event")
 
+    # Shape + NIP-01 id + BIP-340 signature, in that order. A missing sig, a
+    # tampered body or a forged signer all fail here, before any decryption.
+    verified_wrap = verify_event(gift_wrap_event)
+
     tags = gift_wrap_event.get("tags", [])
     if ["p", recipient.pubkey_hex] not in tags:
         raise ValueError("gift wrap not addressed to this recipient")
 
-    wrap_pubkey = bytes.fromhex(gift_wrap_event["pubkey"])
-    event_id_bytes = bytes.fromhex(gift_wrap_event["id"])
-    sig = bytes.fromhex(gift_wrap_event["sig"])
-    if not minipae.schnorr_verify(event_id_bytes, wrap_pubkey, sig):
-        raise ValueError("gift-wrap signature does not verify")
+    wrap_pubkey = verified_wrap.pubkey
 
     # Decrypt outer layer (throwaway or sender key → recipient)
     outer_conv_key = minipae.conversation_key(recipient.seckey, wrap_pubkey)
@@ -192,12 +193,10 @@ def unwrap_gift_wrap_verified(gift_wrap_event: dict, recipient: Identity) -> Unw
         return _unwrapped(inner_str, wrap_pubkey, "legacy-direct")
 
     if isinstance(inner, dict) and inner.get("kind") == 13:
-        # Verify seal signature (signed by the real sender)
-        seal_pubkey = bytes.fromhex(inner["pubkey"])
-        seal_id = bytes.fromhex(inner["id"])
-        seal_sig = bytes.fromhex(inner["sig"])
-        if not minipae.schnorr_verify(seal_id, seal_pubkey, seal_sig):
-            raise ValueError("seal signature does not verify")
+        # Verify the seal like any other Nostr event: a forged or unsigned seal
+        # must never be treated as a sender.
+        seal_verified = verify_event(inner)
+        seal_pubkey = seal_verified.pubkey
         seal_conv_key = minipae.conversation_key(recipient.seckey, seal_pubkey)
         rumor_str = minipae.nip44_decrypt(inner["content"], seal_conv_key)
         rumor = json.loads(rumor_str)

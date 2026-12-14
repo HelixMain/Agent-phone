@@ -142,7 +142,7 @@ def test_legacy_tampered_signature_rejected():
     sig = bytearray(bytes.fromhex(tampered["sig"]))
     sig[0] ^= 0xFF
     tampered["sig"] = sig.hex()
-    with pytest.raises(ValueError, match="gift-wrap signature does not verify"):
+    with pytest.raises(ValueError, match="signature does not verify"):
         parse_signal_verified(tampered, alice)
 
 
