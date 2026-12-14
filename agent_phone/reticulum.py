@@ -16,39 +16,25 @@ the binding record. One seed, one identity, every transport.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
 import os
 import tempfile
 from typing import Callable, Optional
 
 import RNS
 
-# HKDF domain separation for the Reticulum leg (do not reuse elsewhere).
-_RETICULUM_SALT = b"AGENT-PHONE/RETICULUM/v1"
-_RETICULUM_INFO = b"reticulum-identity"
-# RNS Identity.KEYSIZE is 512 bits = 64 bytes (32 Ed25519 sig + 32 X25519 enc).
-_RETICULUM_KEY_BYTES = 64
+from .reticulum_seed import (
+    RETICULUM_INFO,
+    RETICULUM_KEY_BYTES,
+    RETICULUM_SALT,
+    derive_reticulum_seed,
+    hkdf_sha256,
+)
 
-
-def _hkdf(ikm: bytes, salt: bytes, info: bytes, length: int) -> bytes:
-    """RFC 5869 HKDF-SHA256, stdlib only."""
-    prk = hmac.new(salt, ikm, hashlib.sha256).digest()
-    okm = b""
-    t = b""
-    counter = 1
-    while len(okm) < length:
-        t = hmac.new(prk, t + info + bytes([counter]), hashlib.sha256).digest()
-        okm += t
-        counter += 1
-    return okm[:length]
-
-
-def derive_reticulum_seed(agent_seckey: bytes) -> bytes:
-    """Deterministically expand the agent seckey into a 64-byte RNS key."""
-    if len(agent_seckey) != 32:
-        raise ValueError("agent seckey must be 32 bytes")
-    return _hkdf(agent_seckey, _RETICULUM_SALT, _RETICULUM_INFO, _RETICULUM_KEY_BYTES)
+# Backwards-compatible aliases for callers that imported the private helpers.
+_RETICULUM_SALT = RETICULUM_SALT
+_RETICULUM_INFO = RETICULUM_INFO
+_RETICULUM_KEY_BYTES = RETICULUM_KEY_BYTES
+_hkdf = hkdf_sha256
 
 
 def derive_reticulum_hash(agent_seckey: bytes) -> str:

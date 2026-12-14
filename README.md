@@ -173,3 +173,20 @@ NOW as an interim carrier while the sovereign stack matures:
   fund-moving execution stays off/gated. Flag, don't flip, regardless of
   standing autonomous-work authorization — requires the owner's own explicit
   message naming the specific flag to enable.
+
+## Running the tests
+
+```bash
+# from a checkout where ../minipae exists (sibling repo)
+python -m pytest -q
+```
+
+- `minipae` is a sibling checkout, not a package on any index. `tests/conftest.py`
+  puts `../minipae` on `sys.path` and passes the same `PYTHONPATH` to the
+  subprocess example tests, so pytest works with only `pytest` installed.
+  For everything else declare it once: `pip install -e ../minipae`
+  (see `requirements-dev.txt`).
+- Reticulum/LXMF is optional: `tests/test_reticulum.py` skips cleanly when
+  `rns` is absent or older than the capabilities it needs. Tested against
+  `rns` 1.6.2; `requirements.txt` carries the off-grid extras.
+- No test needs a carrier, a number, a relay daemon or a live PBX.

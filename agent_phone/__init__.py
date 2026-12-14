@@ -84,7 +84,6 @@ try:
         ReticulumIdentity,
         ReticulumFallback,
         derive_reticulum_hash,
-        derive_reticulum_seed,
     )
     HAS_RETICULUM = True
 except ImportError:  # RNS not installed — off-grid transport unavailable
@@ -102,8 +101,9 @@ except ImportError:  # RNS not installed — off-grid transport unavailable
     def derive_reticulum_hash(*a, **k):  # type: ignore
         raise RuntimeError("Reticulum unavailable: `pip install rns`")
 
-    def derive_reticulum_seed(*a, **k):  # type: ignore
-        raise RuntimeError("Reticulum unavailable: `pip install rns`")
+# The HKDF half of the off-grid identity is stdlib-only, so it stays available
+# even where the optional `rns` runtime is not installed.
+from .reticulum_seed import derive_reticulum_seed  # noqa: E402
 from .ip_root import (
     build_ip_root_event,
     build_twin_binding_event,

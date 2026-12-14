@@ -53,13 +53,14 @@ def test_example_refuses_unknown_did_with_no_default_agent():
         mapping.resolve("+15550100199")
 
 
-def test_example_is_runnable_as_script_from_repo_root():
+def test_example_is_runnable_as_script_from_repo_root(subprocess_env):
     completed = subprocess.run(
         [sys.executable, "examples/did_bridge_consumption.py"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         timeout=60,
+        env=subprocess_env,
     )
     assert completed.returncode == 0, completed.stderr
     decisions = json.loads("[" + completed.stdout.replace("}\n{", "},\n{") + "]")

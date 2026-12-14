@@ -7,11 +7,17 @@ name = "agent-phone"
 version = "0.1.0"
 description = "Sovereign Nostr-native communications stack (identity, NIP-17 signalling, voicemail)"
 requires-python = ">=3.11"
-# No runtime dependencies declared on purpose: this repo builds the wire
-# formats and holds no keys. Its consumers (agent-voice) pin the transport
-# stack in their own requirements, so a floating dep here would just be a
-# second, weaker source of truth.
+# Core runtime dependency is minipae (identity, NIP-44, engrams). It is a
+# sibling checkout, not an index package, so it cannot be named here with a
+# portable URL: install it with `pip install -e ../minipae`. Tests add the
+# sibling path themselves, so `pytest` runs with no extra install.
 dependencies = []
+
+[project.optional-dependencies]
+# Off-grid transport (Phase 7). Optional at runtime: identity, signalling,
+# presence and voicemail never import RNS.
+offgrid = ["rns", "lxmf"]
+dev = ["pytest>=8.0"]
 
 [tool.setuptools.packages.find]
 include = ["agent_phone*"]

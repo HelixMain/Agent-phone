@@ -1,49 +1,40 @@
 """pytest configuration for agent-phone tests.
 
-- Adds the sibling minipae directory to sys.path (it is not pip-installed).
-- Installs a minimal RNS stub so tests that don't exercise Reticulum can
-  import agent_phone without a live RNS install.  test_reticulum.py skips
-  itself with pytest.importorskip("RNS") when the real RNS is absent.
+- Adds the sibling ``minipae`` checkout to ``sys.path`` (it is not
+  pip-installed in this workspace) and exposes the same environment to
+  subprocess-based tests, so `python examples/...` works from a clean venv.
+- Does **not** fake RNS/LXMF. ``test_reticulum.py`` skips itself with
+  ``pytest.importorskip`` plus an explicit capability check when the real
+  ``rns`` runtime is absent or too old; everything else must import
+  ``agent_phone`` without Reticulum (the package guards that import).
 """
-import sys
-import types
+import os
 import pathlib
+import sys
+
+import pytest
 
 # Make minipae importable from its sibling repo directory.
-_minipae_path = str(pathlib.Path(__file__).resolve().parents[2] / "minipae")
-if _minipae_path not in sys.path:
-    sys.path.insert(0, _minipae_path)
+MINIPAE_PATH = pathlib.Path(__file__).resolve().parents[2] / "minipae"
+if str(MINIPAE_PATH) not in sys.path:
+    sys.path.insert(0, str(MINIPAE_PATH))
 
-# Stub RNS only if the real package is not installed — real RNS is needed by
-# test_reticulum.py; if it's missing, those tests will skip themselves.
-try:
-    import RNS  # noqa: F401
-except ModuleNotFoundError:
-    _rns = types.ModuleType("RNS")
 
-    class _Destination:
-        IN = 0
-        SINGLE = 1
+def _subprocess_env() -> dict:
+    """Environment for subprocess tests: make the sibling minipae importable.
 
-    class _Identity:
-        KEYSIZE = 512
-        hexhash = "stub" * 8
+    Inherits the caller's environment (so the venv interpreter is kept) and
+    prepends the minipae checkout to PYTHONPATH. When minipae is properly
+    installed instead, this is a harmless no-op.
+    """
+    env = os.environ.copy()
+    existing = env.get("PYTHONPATH")
+    parts = [str(MINIPAE_PATH)] + ([existing] if existing else [])
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    return env
 
-        @classmethod
-        def from_bytes(cls, _b):
-            return cls()
 
-    class _Reticulum:
-        def __init__(self, _config=None):
-            pass
-
-    _rns.Identity = _Identity
-    _rns.Destination = _Destination
-    _rns.Reticulum = _Reticulum
-    sys.modules["RNS"] = _rns
-
-    # LXMF stub (imported by reticulum.py)
-    _lxmf = types.ModuleType("LXMF")
-    _lxmf.LXMRouter = object
-    _lxmf.LXMessage = object
-    sys.modules["LXMF"] = _lxmf
+@pytest.fixture()
+def subprocess_env() -> dict:
+    """Pass as ``env=subprocess_env`` to ``subprocess.run`` in example tests."""
+    return _subprocess_env()

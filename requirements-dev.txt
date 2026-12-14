@@ -1,0 +1,6 @@
+# Dev/test only (runtime deps live in requirements.txt).
+# minipae is a sibling checkout, not an index package. Install it editable:
+#   pip install -e ../minipae
+# pytest itself injects ../minipae on PYTHONPATH, so tests also run without this.
+-e ../minipae
+pytest>=8.0

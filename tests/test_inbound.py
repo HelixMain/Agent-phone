@@ -199,13 +199,14 @@ def test_sid_cards_json_must_be_a_list():
         SidCardRegistry.from_json_text(json.dumps({"not": "a list"}))
 
 
-def test_loopback_example_runs_from_the_repo_root():
+def test_loopback_example_runs_from_the_repo_root(subprocess_env):
     completed = subprocess.run(
         [sys.executable, "examples/loopback_inbound.py"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         timeout=60,
+        env=subprocess_env,
     )
     assert completed.returncode == 0, completed.stderr
     assert '"action": "accept"' in completed.stdout
