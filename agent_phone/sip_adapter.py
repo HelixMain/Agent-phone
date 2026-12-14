@@ -399,6 +399,10 @@ class TelephonyAdapter(abc.ABC):
         """Terminate the session exactly once and record the outcome."""
 
     @abc.abstractmethod
+    def on_transport_reset(self) -> None:
+        """The PBX restarted: drop cached session state, do not hang or resume."""
+
+    @abc.abstractmethod
     def dial(self, did: str, sdp: str | None = None) -> dict:
         """Outbound call. Blocked on the user in this repo: always refuses."""
 
@@ -521,6 +525,15 @@ class FreeSwitchAdapter(TelephonyAdapter):
         known.close(outcome="hangup", at=self._clock())
         self._record("hangup", known, reason=reason)
         return known
+
+    def on_transport_reset(self) -> None:
+        """FreeSWITCH restarted: our session handles are dead; keep no stale state."""
+        self.actions.append({
+            "action": "transport_reset",
+            "sessions_forgotten": len(self._sessions),
+            "at": self._clock(),
+        })
+        self._sessions.clear()
 
     def dial(self, did: str, sdp: str | None = None) -> dict:
         # Fail closed before anything else: with no trunk there is no path out.

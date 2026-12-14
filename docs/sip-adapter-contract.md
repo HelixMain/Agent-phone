@@ -120,7 +120,9 @@ DTMF never carries credentials or card data. IVR digits are just digits.
 | Double close | `InvalidSipStateError` |
 
 Restart recovery is synchronous bookkeeping, not reconnection: the adapter
-does not silently re-register or resume a caller after a restart.
+does not silently re-register or resume a caller after a restart. Call
+`router.pbx_restarted()` from the PBX supervisor's restart hook;
+`FreeSwitchAdapter.on_transport_reset()` drops the dead session handles.
 
 ## 7. Error taxonomy
 

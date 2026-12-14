@@ -46,6 +46,22 @@ as an ordinary process and the wire format is identical either way.
 **Still open:** Phase 1 (Nautilus — blocked on AWS Free Tier verification),
 Phase 9 (payments — flag-gated), Phase 10 (PSTN — deferred).
 
+### Telephone door (section 7C)
+
+Interface-only telephony glue; no SIP stack, carrier or number lives here.
+
+- [`docs/sip-adapter-contract.md`](docs/sip-adapter-contract.md) — inbound
+  route, session lifecycle, DTMF, transfer, termination, error taxonomy.
+- `agent_phone/sip_adapter.py` — `TelephonyAdapter` port + fail-closed
+  `FreeSwitchAdapter` (no trunk → outbound/transfer refuse; inbound loopback
+  works; outbound stays blocked on the user).
+- `agent_phone/inbound.py` — `SidCardRegistry` (pubkey → SID + Card.md hash),
+  `InboundRouter` (mapped DID → bound session → `VoicePipelinePort`, unmapped
+  refused before audio), `CallRecord`/`CallLog` usage records, and
+  `pbx_restarted()` recovery.
+- Fixtures: [`fixtures/sid_cards.json`](fixtures/sid_cards.json) (fictional).
+  Runnable: [`examples/loopback_inbound.py`](examples/loopback_inbound.py).
+
 ## Build order (10 phases)
 
 1. **Nautilus enclave on real Nitro hardware, prove attestation** — 🔴 BLOCKED (see below)

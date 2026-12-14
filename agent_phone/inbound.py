@@ -463,6 +463,25 @@ class InboundRouter:
         self._notify_end(closed)
         return closed
 
+    def pbx_restarted(self, reason: str = "pbx_restart") -> tuple[SipSession, ...]:
+        """Close every active session after a PBX restart, and log each one.
+
+        Synchronous and idempotent: it never waits on the PBX, never resumes
+        a caller, and a second call is a no-op. Sessions keep their ended
+        state so a late hangup fails closed instead of hanging.
+        """
+        at = self._now()
+        closed: list[SipSession] = []
+        for session in list(self._sessions.values()):
+            if not session.active:
+                continue
+            session.close(outcome=reason, at=at)
+            self._close_record(session, reason)
+            self._notify_end(session)
+            closed.append(session)
+        self._adapter.on_transport_reset()
+        return tuple(closed)
+
     def _close_record(self, session: SipSession, outcome: str) -> None:
         try:
             self._log.close(session.session_id, outcome,
