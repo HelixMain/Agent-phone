@@ -57,7 +57,8 @@ Interface-only telephony glue; no SIP stack, carrier or number lives here.
   works; outbound stays blocked on the user).
 - `agent_phone/binding.py` — `AgentBinding`/`AgentBindingRegistry` for the
   canonical `helix.agent-identity-binding/1` record (explicit `sid_id`,
-  `card_id`, `acting_hash`, declared `pubkey`; nothing parsed from Card.md).
+  `card_id`, `card_hash`, `acting_hash`, declared `pubkey`; nothing parsed
+  from Card.md).
 - `agent_phone/inbound.py` — `InboundRouter` (mapped DID → bound session →
   `VoicePipelinePort`, unmapped/unbound/expired/wrong-door refused before
   audio), `CallRecord`/`CallLog` usage records, and `pbx_restarted()` recovery.

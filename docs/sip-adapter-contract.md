@@ -39,7 +39,7 @@ flowchart LR
     B -- yes --> C[agent pubkey from fixture]
     C --> D{agent-identity-binding/1 record?}
     D -- absent/expired/wrong door --> R2[refuse: unbound_identity<br/>log record, no audio]
-    D -- yes --> E[create SipSession<br/>DID + pubkey + sid_id + card_id + acting_hash]
+    D -- yes --> E[create SipSession<br/>DID + pubkey + sid_id + card_id + card_hash + acting_hash]
     E --> F[VoicePipelinePort.start_call]
     F --> G[ring / answer / DTMF / transfer / hangup]
 ```
@@ -60,13 +60,19 @@ Rules:
 - The mapping carries **no credentials** and no default/wildcard route.
 - The binding block is the canonical record `helix.agent-identity-binding/1`
   (OMO `9cf5108`), explicit per tenant:
-  `sid_id`, `card_id`, `acting_hash`, `pubkey {alg, encoding, value}`,
-  `door`, optional `issued_at`/`expires_at`/`signer_pubkey`/`signature`.
+  `schema`, `sid_id`, `card_id`, `acting_hash`, `pubkey {alg, encoding, value}`,
+  `door`, optional `card_hash`/`issued_at`/`expires_at`/`signer_pubkey`/`signature`.
   Nothing is parsed out of Card.md at call time
   ([`fixtures/agent_bindings.json`](../fixtures/agent_bindings.json)).
 - `sid_id` is the SID certificate id verbatim: `^sid_[a-z0-9][a-z0-9-]*$`.
   The older colon form (`sid:...`) is refused and the error names the grammar.
-- `card_id` and `acting_hash` are **bare** 64-char lowercase hex. The legacy
+- The record-type field is `schema` = `helix.agent-identity-binding/1`. There
+  is no `type` alias: only fields the schema names may sit inside a signed
+  body, and one alias would let two different bodies describe one binding.
+- `card_id` is the card **id**, matching `^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$`
+  (`dna_eco_voice`), never a digest. The Card.md digest goes in the optional
+  `card_hash`.
+- `card_hash` and `acting_hash` are **bare** 64-char lowercase hex. The legacy
   `sha256:` prefix is accepted as input only and stripped before storing or
   comparing, so a prefixed value is never compared against a bare one.
 - `pubkey` declares its algorithm and encoding, so a reader always knows what
@@ -173,7 +179,7 @@ exportable as dicts or JSONL.
 | `direction` | `inbound` |
 | `did` | normalised E.164 DID that was dialled |
 | `agent_pubkey_hex`, `agent_npub` | routed identity, `null` when unmapped |
-| `sid_id`, `card_id`, `acting_hash` | identity binding, `null` when unbound |
+| `sid_id`, `card_id`, `card_hash`, `acting_hash` | identity binding, `null` when unbound |
 | `started_at`, `ended_at` | ISO-8601 UTC; `ended_at` is `null` while active |
 | `duration_s` | seconds, `0.0` for refusals |
 | `outcome` | `in_progress` (active), `hangup`, `pbx_restart`, `failed`, `refused_unmapped_did`, `refused_invalid_did`, `refused_unbound_identity` |
@@ -199,9 +205,10 @@ pipeline. Code: `CallRecord` / `CallLog` in
 - DID routing is Nostr-pubkey-addressed (`DidRoute.agent_pubkey_hex`), so a
   PSTN leg always terminates at an npub-rooted identity.
 - Session binding requires an explicit `helix.agent-identity-binding/1`
-  record with a `telephone` door; a deployment without one refuses every
-  call. Hashes are bare hex and `sid_id` is underscore form — a fixture that
-  uses the colon form or the `sha256:` spelling as stored values is rejected
-  (prefixed input is normalised, never kept).
+  record (`schema` field, `telephone` door); a deployment without one refuses
+  every call. `card_id` is an id and never a hash, `card_hash`/`acting_hash`
+  are bare hex, and `sid_id` is underscore form — a fixture that uses the
+  colon form, the `type` alias or the `sha256:` spelling as stored values is
+  rejected (prefixed hash input is normalised, never kept).
 - The adapter is stateful per process: a restart loses in-memory sessions
   by design (closed and logged), not resumed.

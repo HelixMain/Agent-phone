@@ -111,8 +111,10 @@ and `agent_phone/binding.py` (`AgentBinding`, `AgentBindingRegistry`,
 
 | Field | Rule |
 | --- | --- |
+| `schema` | `helix.agent-identity-binding/1`; no `type` alias |
 | `sid_id` | SID certificate id verbatim, `^sid_[a-z0-9][a-z0-9-]*$`; colon form refused |
-| `card_id` | bare 64-char lowercase hex (`sha256:` accepted as input only) |
+| `card_id` | the card **id**, `^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$` (`dna_eco_voice`), never a digest |
+| `card_hash` | optional Card.md digest, bare 64-char lowercase hex |
 | `acting_hash` | bare 64-char lowercase hex (`sha256:` accepted as input only) |
 | `pubkey` | object `{alg, encoding, value}`: `secp256k1-xonly` + `hex`/`bech32`, or `ed25519` + `hex` |
 | `door` | `browser`, `mesh` or `telephone`; only `telephone` routes a call |
@@ -131,7 +133,7 @@ from agent_phone import InboundRouter, load_agent_bindings, load_did_mapping
 router = InboundRouter(load_did_mapping("fixtures/did_routes.json"),
                        load_agent_bindings("fixtures/agent_bindings.json"))
 session = router.route("+15550100100")   # ringing, bound to the record
-session.sid_id, session.card_id, session.acting_hash, session.pubkey
+session.sid_id, session.card_id, session.card_hash, session.acting_hash
 ```
 
 Runnable example: [`examples/loopback_inbound.py`](examples/loopback_inbound.py).
