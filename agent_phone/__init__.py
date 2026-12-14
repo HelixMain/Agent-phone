@@ -31,6 +31,13 @@ from .signaling import (
     parse_signal,
     parse_signal_verified,
 )
+from .did_mapping import (
+    DidMapping,
+    DidRoute,
+    UnmappedDidError,
+    load_did_mapping,
+    normalize_did,
+)
 from .presence import build_relay_list, build_heartbeat, HeartbeatLoop
 from .voicemail import build_voicemail_engram
 from .nip46 import PhoneSigner
@@ -95,6 +102,11 @@ __all__ = [
     "build_hangup",
     "parse_signal",
     "parse_signal_verified",
+    "DidMapping",
+    "DidRoute",
+    "UnmappedDidError",
+    "load_did_mapping",
+    "normalize_did",
     "build_relay_list",
     "build_heartbeat",
     "HeartbeatLoop",

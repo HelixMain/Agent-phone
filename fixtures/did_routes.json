@@ -1,0 +1,10 @@
+[
+  {
+    "did": "+15550100100",
+    "agent_pubkey_hex": "aabfe5b8b1b76d1794e4865fea755f652cdbe10b412df6d86a2f12002c432589"
+  },
+  {
+    "did": "+15550100101",
+    "agent_pubkey_hex": "3ad81a52d564f6b04eaa37ffaac4fdd80f42c21fe18b7ba52d477ccc06da72ee"
+  }
+]
