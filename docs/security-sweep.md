@@ -25,8 +25,8 @@ rg -n "(api[_-]?key|secret|password|passwd|token|bearer|private[_-]?key)[\"']?\s
 
 Repository-wide, the only key-shaped string is a deliberate invalid fixture:
 
-- `tests/test_inbound.py:170` — `"nsec": "nsec1shouldneverbelikethis"`,
-  used to prove the SID/CARD registry rejects credential-shaped fields.
+- `tests/test_binding.py` — `"nsec": "nsec1nope"` and similar, used to prove
+  the binding registry rejects credential-shaped fields.
   It is not a key: `minipae.nsec_decode(...)` raises
   `ValueError: bech32: invalid data character`.
 - `tests/test_did_bridge_example.py` contains the public fixture pubkey
@@ -62,8 +62,9 @@ stdlib. `rns`/`lxmf` are optional and only imported by
 | Signal parse | `signaling.py` `parse_signal_verified` | returns only the verified sender from the two paths above (`signaling.py:277`) |
 | Signal applied to a call | `signaling.py` `CallSession.on_signal_verified` | non-offer signal's verified sender must equal the established peer (`signaling.py:330`); a caller-supplied peer key is never trusted |
 | DID route | `did_mapping.py` `DidMapping.resolve` | unmapped DID raises `UnmappedDidError`; no default, no wildcard (`did_mapping.py:160`); duplicate DIDs rejected at load (`did_mapping.py:135`) |
-| Session start | `inbound.py` `InboundRouter.route` | invalid DID refused (`inbound.py:392`), unmapped DID refused (`inbound.py:397`), SID/CARD lookup must resolve or `UnboundIdentityError` (`inbound.py:411`), only then is a `SipSession` created (`inbound.py:425`) |
-| Session object | `sip_adapter.py` `SipSession.__post_init__` | DID must be E.164, pubkey 64 hex, SID 1-128 non-space chars, `card_id` `sha256:` + 64 hex (`sip_adapter.py:217`) |
+| Session start | `inbound.py` `InboundRouter.route` | invalid DID refused (`inbound.py:281` area), unmapped DID refused (`inbound.py:281`), binding lookup must resolve or `UnboundIdentityError` (`inbound.py:295`), only then is a `SipSession` created (`inbound.py:309`) |
+| Binding record | `binding.py` `AgentBindingRegistry.lookup` | unknown pubkey, wrong door and expired record all refuse (`binding.py:253`, `257`, `262`); grammar violations fail at load (`binding.py` `AgentBinding.from_record`) |
+| Session object | `sip_adapter.py` `SipSession.__post_init__` | DID must be E.164; pubkey must be a declared `PubkeyRef`; `sid_id` matches `^sid_[a-z0-9][a-z0-9-]*$`; `card_id`/`acting_hash` normalise to bare 64 hex (`sip_adapter.py:337`) |
 | DTMF / transfer / hangup | `sip_adapter.py` `FreeSwitchAdapter` | session must be registered (`sip_adapter.py:452`); DTMF digits validated (`294`) and state-checked; transfer needs a trunk or raises `TrunkNotConfiguredError` (`513`); close happens once (`265`) |
 | Outbound dial | `sip_adapter.py` `dial` | always refuses: no trunk → `TrunkNotConfiguredError`, otherwise `OutboundBlockedError` (blocked on the user) |
 | CLI identity load | `cli.py` `_load_identity` | env var, then mode-checked key file, then deprecated argv flag with a warning; no key → exit 2 (`cli.py:54`) |

@@ -55,11 +55,13 @@ Interface-only telephony glue; no SIP stack, carrier or number lives here.
 - `agent_phone/sip_adapter.py` — `TelephonyAdapter` port + fail-closed
   `FreeSwitchAdapter` (no trunk → outbound/transfer refuse; inbound loopback
   works; outbound stays blocked on the user).
-- `agent_phone/inbound.py` — `SidCardRegistry` (pubkey → SID + Card.md hash),
-  `InboundRouter` (mapped DID → bound session → `VoicePipelinePort`, unmapped
-  refused before audio), `CallRecord`/`CallLog` usage records, and
-  `pbx_restarted()` recovery.
-- Fixtures: [`fixtures/sid_cards.json`](fixtures/sid_cards.json) (fictional).
+- `agent_phone/binding.py` — `AgentBinding`/`AgentBindingRegistry` for the
+  canonical `helix.agent-identity-binding/1` record (explicit `sid_id`,
+  `card_id`, `acting_hash`, declared `pubkey`; nothing parsed from Card.md).
+- `agent_phone/inbound.py` — `InboundRouter` (mapped DID → bound session →
+  `VoicePipelinePort`, unmapped/unbound/expired/wrong-door refused before
+  audio), `CallRecord`/`CallLog` usage records, and `pbx_restarted()` recovery.
+- Fixtures: [`fixtures/agent_bindings.json`](fixtures/agent_bindings.json) (fictional).
   Runnable: [`examples/loopback_inbound.py`](examples/loopback_inbound.py).
 
 ## Build order (10 phases)

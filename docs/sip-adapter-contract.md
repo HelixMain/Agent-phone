@@ -37,9 +37,9 @@ flowchart LR
     A[Inbound call to DID] --> B{DID mapped?}
     B -- no --> R1[refuse: unmapped_did<br/>log record, no audio]
     B -- yes --> C[agent pubkey from fixture]
-    C --> D{SID/CARD bound?}
-    D -- no --> R2[refuse: unbound_identity<br/>log record, no audio]
-    D -- yes --> E[create SipSession<br/>DID + pubkey + SID + card_id]
+    C --> D{agent-identity-binding/1 record?}
+    D -- absent/expired/wrong door --> R2[refuse: unbound_identity<br/>log record, no audio]
+    D -- yes --> E[create SipSession<br/>DID + pubkey + sid_id + card_id + acting_hash]
     E --> F[VoicePipelinePort.start_call]
     F --> G[ring / answer / DTMF / transfer / hangup]
 ```
@@ -47,8 +47,8 @@ flowchart LR
 ASCII, same flow:
 
 ```
-DID ──► DidMapping.resolve ──► pubkey ──► SidCardRegistry.lookup ──► SipSession
-          │ unmapped                    │ unbound
+DID ──► DidMapping.resolve ──► pubkey ──► AgentBindingRegistry.lookup ──► SipSession
+          │ unmapped                    │ no record / expired / wrong door
           ▼                             ▼
        refuse + log                 refuse + log        (never reaches audio)
 ```
@@ -58,9 +58,25 @@ Rules:
 - A DID maps to at most one agent pubkey; duplicates fail at load
   ([`fixtures/did_routes.json`](../fixtures/did_routes.json)).
 - The mapping carries **no credentials** and no default/wildcard route.
-- SID and CARD are public references: `sid` is the identity-binding
-  service's stable id, `card_id` is `sha256:` + the hash of that agent's
-  Card.md. Keys live in the vault, never in the mapping or the session.
+- The binding block is the canonical record `helix.agent-identity-binding/1`
+  (OMO `9cf5108`), explicit per tenant:
+  `sid_id`, `card_id`, `acting_hash`, `pubkey {alg, encoding, value}`,
+  `door`, optional `issued_at`/`expires_at`/`signer_pubkey`/`signature`.
+  Nothing is parsed out of Card.md at call time
+  ([`fixtures/agent_bindings.json`](../fixtures/agent_bindings.json)).
+- `sid_id` is the SID certificate id verbatim: `^sid_[a-z0-9][a-z0-9-]*$`.
+  The older colon form (`sid:...`) is refused and the error names the grammar.
+- `card_id` and `acting_hash` are **bare** 64-char lowercase hex. The legacy
+  `sha256:` prefix is accepted as input only and stripped before storing or
+  comparing, so a prefixed value is never compared against a bare one.
+- `pubkey` declares its algorithm and encoding, so a reader always knows what
+  it holds: `secp256k1-xonly` (Nostr) with `hex` or `bech32` (`npub1...`), or
+  `ed25519` with `hex`. A bare hex string is refused.
+- The record's signature is verified by the issuer (OMO/SID); the telephone
+  door consumes an already-admitted record from its trusted control plane and
+  refuses anything structurally invalid. `AgentBinding.canonical_body()` /
+  `canonical_json()` give consumers the signed body (record minus
+  `signature` and `carrier`, keys sorted, compact) for their own check.
 
 ## 3. Session lifecycle
 
@@ -134,7 +150,8 @@ All errors derive from `SipAdapterError` and are fail closed.
 | `TrunkNotConfiguredError` | `SipConfigError` | carrier action without a trunk | refuse; stay inbound-only |
 | `OutboundBlockedError` | `SipAdapterError` | `dial()` (blocked on user) | do not retry until authorized |
 | `SipRoutingError` | `SipAdapterError` | routing decision failed | refuse the call |
-| `UnboundIdentityError` | `SipRoutingError` | routed pubkey has no SID/CARD | refuse before audio |
+| `IdentityBindingError` | `SipRoutingError`, `ValueError` | binding record malformed / wrong grammar | refuse at load, never route |
+| `UnboundIdentityError` | `SipRoutingError` | no binding, expired, or wrong door | refuse before audio |
 | `UnmappedDidError` | `LookupError` | DID has no route | refuse before audio |
 | `SipSessionError` | `SipAdapterError` | session lifecycle problem | drop the leg, log it |
 | `UnknownSessionError` | `SipSessionError` | session id not known here | treat as gone, log it |
@@ -156,7 +173,7 @@ exportable as dicts or JSONL.
 | `direction` | `inbound` |
 | `did` | normalised E.164 DID that was dialled |
 | `agent_pubkey_hex`, `agent_npub` | routed identity, `null` when unmapped |
-| `sid`, `card_id` | identity binding, `null` when unbound |
+| `sid_id`, `card_id`, `acting_hash` | identity binding, `null` when unbound |
 | `started_at`, `ended_at` | ISO-8601 UTC; `ended_at` is `null` while active |
 | `duration_s` | seconds, `0.0` for refusals |
 | `outcome` | `in_progress` (active), `hangup`, `pbx_restart`, `failed`, `refused_unmapped_did`, `refused_invalid_did`, `refused_unbound_identity` |
@@ -181,8 +198,10 @@ pipeline. Code: `CallRecord` / `CallLog` in
 
 - DID routing is Nostr-pubkey-addressed (`DidRoute.agent_pubkey_hex`), so a
   PSTN leg always terminates at an npub-rooted identity.
-- Session binding requires a SID and a Card.md hash; a deployment without
-  the identity-binding service must still supply both or every call is
-  refused.
+- Session binding requires an explicit `helix.agent-identity-binding/1`
+  record with a `telephone` door; a deployment without one refuses every
+  call. Hashes are bare hex and `sid_id` is underscore form — a fixture that
+  uses the colon form or the `sha256:` spelling as stored values is rejected
+  (prefixed input is normalised, never kept).
 - The adapter is stateful per process: a restart loses in-memory sessions
   by design (closed and logged), not resumed.
