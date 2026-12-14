@@ -40,6 +40,8 @@ from .did_mapping import (
     normalize_pubkey_hex,
 )
 from .inbound import (
+    CallLog,
+    CallRecord,
     InboundRouter,
     SidCard,
     SidCardRegistry,
@@ -138,6 +140,8 @@ __all__ = [
     "normalize_did",
     "normalize_pubkey_hex",
     "InboundRouter",
+    "CallLog",
+    "CallRecord",
     "SidCard",
     "SidCardRegistry",
     "VoicePipelinePort",

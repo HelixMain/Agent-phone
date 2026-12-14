@@ -24,8 +24,10 @@ from __future__ import annotations
 import json
 import pathlib
 import time
+import uuid
 from collections.abc import Callable, Iterable, Mapping as MappingABC
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Protocol, runtime_checkable
 
 import minipae
@@ -33,14 +35,15 @@ import minipae
 from .did_mapping import (
     DidMapping,
     UnmappedDidError,
+    normalize_did,
     normalize_pubkey_hex,
 )
 from .sip_adapter import (
     FreeSwitchAdapter,
-    SipCallState,
     SipConfigError,
     SipPipelineError,
     SipSession,
+    SipSessionError,
     TelephonyAdapter,
     UnboundIdentityError,
     card_id_for,
@@ -51,6 +54,8 @@ __all__ = [
     "SidCard",
     "SidCardRegistry",
     "VoicePipelinePort",
+    "CallRecord",
+    "CallLog",
     "InboundRouter",
     "load_sid_cards",
     "UnmappedDidError",
@@ -190,6 +195,121 @@ class VoicePipelinePort(Protocol):
     def end_call(self, session: SipSession) -> None: ...
 
 
+# -- call records / usage accounting ---------------------------------------
+
+
+def _iso(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
+@dataclass
+class CallRecord:
+    """One inbound call or refusal, as a usage/accounting fact.
+
+    Records carry public identifiers and timings only: no SDP, no audio, no
+    credentials. A refusal has ``agent_pubkey_hex``/``sid`` set only when the
+    DID routed and the identity binding was the thing that failed.
+    """
+
+    call_id: str
+    did: str | None
+    direction: str
+    started_at: float
+    outcome: str
+    ended_at: float | None = None
+    agent_pubkey_hex: str | None = None
+    sid: str | None = None
+    card_id: str | None = None
+    detail: str | None = None
+
+    @property
+    def agent_npub(self) -> str | None:
+        if self.agent_pubkey_hex is None:
+            return None
+        return minipae.npub_encode(bytes.fromhex(self.agent_pubkey_hex))
+
+    @property
+    def open(self) -> bool:
+        return self.ended_at is None and self.outcome == "in_progress"
+
+    @property
+    def duration_s(self) -> float:
+        if self.ended_at is None:
+            return 0.0
+        return max(0.0, self.ended_at - self.started_at)
+
+    def to_dict(self) -> dict:
+        return {
+            "call_id": self.call_id,
+            "direction": self.direction,
+            "did": self.did,
+            "agent_pubkey_hex": self.agent_pubkey_hex,
+            "agent_npub": self.agent_npub,
+            "sid": self.sid,
+            "card_id": self.card_id,
+            "started_at": _iso(self.started_at),
+            "ended_at": _iso(self.ended_at),
+            "duration_s": round(self.duration_s, 3),
+            "outcome": self.outcome,
+            "detail": self.detail,
+        }
+
+
+class CallLog:
+    """Append-only call records; exportable as dicts or JSONL."""
+
+    def __init__(self) -> None:
+        self._records: list[CallRecord] = []
+
+    def add(self, record: CallRecord) -> CallRecord:
+        if not isinstance(record, CallRecord):
+            raise SipSessionError("CallLog only accepts CallRecord instances")
+        self._records.append(record)
+        return record
+
+    def get(self, call_id: str) -> CallRecord:
+        try:
+            return next(r for r in self._records if r.call_id == call_id)
+        except StopIteration:
+            raise SipSessionError(f"no call record for {call_id!r}") from None
+
+    def close(self, call_id: str, outcome: str, at: float) -> CallRecord:
+        record = self.get(call_id)
+        if not record.open:
+            raise SipSessionError(f"call record {call_id!r} is already closed")
+        record.ended_at = at
+        record.outcome = outcome
+        return record
+
+    @property
+    def records(self) -> tuple[CallRecord, ...]:
+        return tuple(self._records)
+
+    @property
+    def open_records(self) -> tuple[CallRecord, ...]:
+        return tuple(r for r in self._records if r.open)
+
+    @property
+    def refusals(self) -> tuple[CallRecord, ...]:
+        return tuple(r for r in self._records if r.outcome.startswith("refused_"))
+
+    def to_dicts(self) -> list[dict]:
+        return [r.to_dict() for r in self._records]
+
+    def to_jsonl(self) -> str:
+        return "".join(json.dumps(r.to_dict(), sort_keys=True) + "\n" for r in self._records)
+
+    def write_jsonl(self, path: str | pathlib.Path) -> pathlib.Path:
+        target = pathlib.Path(path)
+        target.write_text(self.to_jsonl(), encoding="utf-8")
+        return target
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
 class InboundRouter:
     """Accept or refuse an inbound call, then own the session lifecycle.
 
@@ -204,6 +324,7 @@ class InboundRouter:
         cards: SidCardRegistry,
         adapter: TelephonyAdapter | None = None,
         pipeline: VoicePipelinePort | None = None,
+        log: CallLog | None = None,
         *,
         clock: Callable[[], float] | None = None,
     ):
@@ -211,6 +332,8 @@ class InboundRouter:
             raise SipConfigError("InboundRouter requires a DidMapping")
         if not isinstance(cards, SidCardRegistry):
             raise SipConfigError("InboundRouter requires a SidCardRegistry")
+        if log is not None and not isinstance(log, CallLog):
+            raise SipConfigError("log must be a CallLog or None")
         self._mapping = mapping
         self._cards = cards
         self._clock = clock or time.time
@@ -221,12 +344,17 @@ class InboundRouter:
         else:
             self._adapter = FreeSwitchAdapter(mapping, clock=clock)
         self._pipeline = pipeline
+        self._log = log if log is not None else CallLog()
         self._sessions: dict[str, SipSession] = {}
         self._handles: dict[str, object] = {}
 
     @property
     def adapter(self) -> TelephonyAdapter:
         return self._adapter
+
+    @property
+    def log(self) -> CallLog:
+        return self._log
 
     @property
     def sessions(self) -> tuple[SipSession, ...]:
@@ -239,20 +367,80 @@ class InboundRouter:
     def _now(self) -> float:
         return self._clock()
 
+    @staticmethod
+    def _safe_did(did: object) -> str | None:
+        try:
+            return normalize_did(did)  # type: ignore[arg-type]
+        except ValueError:
+            return None
+
     def route(self, did: str) -> SipSession:
-        """Create a ringing session for a mapped DID, or refuse before audio."""
-        route = self._adapter.route_inbound(did)          # UnmappedDidError
-        card = self._cards.lookup(route.agent_pubkey_hex)  # UnboundIdentityError
+        """Create a ringing session for a mapped DID, or refuse before audio.
+
+        Both refusals are recorded in the call log and never reach the voice
+        pipeline.
+        """
+        at = self._now()
+        safe_did = self._safe_did(did)
+        if safe_did is None:
+            self._log.add(CallRecord(
+                call_id=uuid.uuid4().hex,
+                did=None,
+                direction="inbound",
+                started_at=at,
+                ended_at=at,
+                outcome="refused_invalid_did",
+                detail="DID is not valid E.164",
+            ))
+            raise ValueError(f"not an E.164 DID: {did!r}")
+        try:
+            route = self._adapter.route_inbound(did)          # UnmappedDidError
+        except UnmappedDidError as exc:
+            self._log.add(CallRecord(
+                call_id=uuid.uuid4().hex,
+                did=safe_did,
+                direction="inbound",
+                started_at=at,
+                ended_at=at,
+                outcome="refused_unmapped_did",
+                detail=str(exc),
+            ))
+            raise
+
+        try:
+            card = self._cards.lookup(route.agent_pubkey_hex)  # UnboundIdentityError
+        except UnboundIdentityError as exc:
+            self._log.add(CallRecord(
+                call_id=uuid.uuid4().hex,
+                did=route.did,
+                direction="inbound",
+                started_at=at,
+                ended_at=at,
+                outcome="refused_unbound_identity",
+                agent_pubkey_hex=route.agent_pubkey_hex,
+                detail=str(exc),
+            ))
+            raise
 
         session = SipSession(
             did=route.did,
             agent_pubkey_hex=route.agent_pubkey_hex,
             sid=card.sid,
             card_id=card.card_id,
-            created_at=self._now(),
+            created_at=at,
         )
         self._adapter.register_session(session)
         self._sessions[session.session_id] = session
+        self._log.add(CallRecord(
+            call_id=session.session_id,
+            did=session.did,
+            direction="inbound",
+            started_at=at,
+            outcome="in_progress",
+            agent_pubkey_hex=session.agent_pubkey_hex,
+            sid=session.sid,
+            card_id=session.card_id,
+        ))
 
         if self._pipeline is not None:
             try:
@@ -260,6 +448,7 @@ class InboundRouter:
             except Exception as exc:  # pipeline down: close, never leave ringing
                 session.close(outcome="failed", at=self._now())
                 self._sessions.pop(session.session_id, None)
+                self._log.close(session.session_id, "failed", self._now())
                 raise SipPipelineError(
                     f"voice pipeline refused the accepted call: {exc}"
                 ) from exc
@@ -270,15 +459,24 @@ class InboundRouter:
 
     def hangup(self, session: SipSession, reason: str = "bye") -> SipSession:
         closed = self._adapter.hangup(session, reason)
+        self._close_record(closed, "hangup")
         self._notify_end(closed)
         return closed
 
+    def _close_record(self, session: SipSession, outcome: str) -> None:
+        try:
+            self._log.close(session.session_id, outcome,
+                            session.ended_at if session.ended_at is not None else self._now())
+        except SipSessionError:
+            # A session without an open record (e.g. adopted from elsewhere)
+            # must not break teardown; the session state is already closed.
+            pass
+
     def _notify_end(self, session: SipSession) -> None:
         if self._pipeline is not None and session.session_id in self._handles:
-            handle = self._handles.pop(session.session_id)
+            self._handles.pop(session.session_id)
             try:
                 self._pipeline.end_call(session)
             except Exception:
                 # A pipeline teardown failure must never block hangup logging.
                 pass
-            del handle

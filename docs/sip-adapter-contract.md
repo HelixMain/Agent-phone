@@ -157,11 +157,13 @@ exportable as dicts or JSONL.
 | `sid`, `card_id` | identity binding, `null` when unbound |
 | `started_at`, `ended_at` | ISO-8601 UTC; `ended_at` is `null` while active |
 | `duration_s` | seconds, `0.0` for refusals |
-| `outcome` | `answered`, `hangup`, `pbx_restart`, `failed`, `refused_unmapped_did`, `refused_unbound_identity` |
+| `outcome` | `in_progress` (active), `hangup`, `pbx_restart`, `failed`, `refused_unmapped_did`, `refused_invalid_did`, `refused_unbound_identity` |
 | `detail` | short human-readable reason, no credentials |
 
 Refused calls are recorded *before* audio and are never handed to the voice
-pipeline.
+pipeline. Code: `CallRecord` / `CallLog` in
+[`agent_phone/inbound.py`](../agent_phone/inbound.py); export with
+`log.to_dicts()`, `log.to_jsonl()` or `log.write_jsonl(path)`.
 
 ## 9. Out of scope here
 
