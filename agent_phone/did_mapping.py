@@ -59,13 +59,18 @@ def normalize_did(raw: str) -> str:
     return normalized
 
 
-def _normalize_pubkey_hex(raw: str) -> str:
+def normalize_pubkey_hex(raw: str) -> str:
+    """Normalise a 64-char hex pubkey (32 bytes), or raise ValueError."""
     if not isinstance(raw, str):
         raise ValueError("agent_pubkey_hex must be a string")
     normalized = raw.strip().lower()
     if not _PUBKEY_HEX_RE.match(normalized):
         raise ValueError("agent_pubkey_hex must be 32 bytes as 64 hex chars")
     return normalized
+
+
+# Backwards-compatible private alias (existing internal call sites).
+_normalize_pubkey_hex = normalize_pubkey_hex
 
 
 @dataclass(frozen=True)

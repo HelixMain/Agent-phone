@@ -1,0 +1,184 @@
+# SIP adapter contract (telephone door)
+
+**Status:** interface + fail-closed FreeSWITCH stub. No SIP stack, no carrier
+account, no number purchase, and no media engine are in this repo.
+
+**Who owns what**
+
+| Piece | Owner | This repo |
+| --- | --- | --- |
+| FreeSWITCH install, dialplan, loopback DID, media | Helixmain / OMO infra | consumes the contract only |
+| Carrier trunk, number, outbound authorization | the user (blocked) | refuses without it |
+| DID → agent identity, SID/CARD binding, verified signalling, call records | agent-phone | this document + code |
+
+The voice pipeline (STT → agent → TTS) sits behind the `VoicePipelinePort`
+in [`agent_phone/inbound.py`](../agent_phone/inbound.py). agent-phone hands
+it an accepted, identity-bound session; it never receives a refused call.
+
+## 1. Ports
+
+| Port | Method | Notes |
+| --- | --- | --- |
+| inbound route | `route_inbound(did) -> DidRoute` | DID → exactly one agent pubkey, else `UnmappedDidError` |
+| register | `register_session(session)` | local bookkeeping, no carrier call |
+| answer | `answer(session)` | ringing → answered |
+| hold / resume | `hold(session)` / `resume(session)` | answered ↔ held |
+| DTMF | `send_dtmf(session, digits)` | answered/held only, `0-9 * # A-D`, ≤64 digits per burst |
+| transfer | `transfer(session, target, attended=False)` | `sip:` / `sips:` / `tel:` URI; PSTN needs a trunk |
+| termination | `hangup(session, reason)` | closes exactly once; double close fails closed |
+| outbound dial | `dial(did)` | **always refuses** in this repo (blocked on the user) |
+| recording | — | PBX-side feature; not part of this port |
+| carrier registration | — | Helixmain/PBX-side; agent-phone only holds a trunk *reference* |
+
+## 2. Inbound route (DID → identity → SID/CARD)
+
+```mermaid
+flowchart LR
+    A[Inbound call to DID] --> B{DID mapped?}
+    B -- no --> R1[refuse: unmapped_did<br/>log record, no audio]
+    B -- yes --> C[agent pubkey from fixture]
+    C --> D{SID/CARD bound?}
+    D -- no --> R2[refuse: unbound_identity<br/>log record, no audio]
+    D -- yes --> E[create SipSession<br/>DID + pubkey + SID + card_id]
+    E --> F[VoicePipelinePort.start_call]
+    F --> G[ring / answer / DTMF / transfer / hangup]
+```
+
+ASCII, same flow:
+
+```
+DID ──► DidMapping.resolve ──► pubkey ──► SidCardRegistry.lookup ──► SipSession
+          │ unmapped                    │ unbound
+          ▼                             ▼
+       refuse + log                 refuse + log        (never reaches audio)
+```
+
+Rules:
+
+- A DID maps to at most one agent pubkey; duplicates fail at load
+  ([`fixtures/did_routes.json`](../fixtures/did_routes.json)).
+- The mapping carries **no credentials** and no default/wildcard route.
+- SID and CARD are public references: `sid` is the identity-binding
+  service's stable id, `card_id` is `sha256:` + the hash of that agent's
+  Card.md. Keys live in the vault, never in the mapping or the session.
+
+## 3. Session lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> RINGING: accepted route
+    RINGING --> ANSWERED: answer()
+    ANSWERED --> HELD: hold()
+    HELD --> ANSWERED: resume()
+    ANSWERED --> TRANSFERRED: transfer()
+    HELD --> TRANSFERRED: transfer()
+    RINGING --> ENDED: hangup() / PBX restart
+    ANSWERED --> ENDED: hangup() / PBX restart
+    HELD --> ENDED: hangup() / PBX restart
+    TRANSFERRED --> ENDED: PBX closes the leg
+    RINGING --> FAILED: media/config failure
+```
+
+- `RINGING`, `ANSWERED`, `HELD` are *active*. `TRANSFERRED`, `ENDED`,
+  `FAILED` are terminal for this leg.
+- Every transition is checked; a wrong-state call raises
+  `InvalidSipStateError` and changes nothing.
+- `close()` sets `ended_at` once. A second close raises instead of silently
+  overwriting the record.
+- Duration is `ended_at - created_at` (live duration while active).
+
+## 4. DTMF
+
+| Rule | Behaviour |
+| --- | --- |
+| Allowed digits | `0-9`, `*`, `#`, `A-D` (case-insensitive) |
+| Empty / other characters | `SipDtmfError`, nothing sent |
+| Burst length | ≤ 64 digits |
+| Session state | `ANSWERED` or `HELD` only, else `InvalidSipStateError` |
+| Recording | each burst becomes a `DtmfEvent(session_id, digits, at)` |
+
+DTMF never carries credentials or card data. IVR digits are just digits.
+
+## 5. Transfer
+
+- Accepts `sip:`, `sips:`, `tel:` URIs only, with no userinfo password and
+  no `token=` parameter (`SipTransferError`).
+- Requires an `ANSWERED` or `HELD` session.
+- **Requires a configured trunk.** With `trunk=None`, transfer raises
+  `TrunkNotConfiguredError` *before* mutating the session, so a caller is
+  never left half-transferred.
+- `attended=True` is recorded but the media-level hand-off is PBX-side.
+
+## 6. Termination and restart recovery
+
+| Event | Behaviour |
+| --- | --- |
+| `hangup(session, reason)` | session → `ENDED`, `outcome="hangup"`, one log record closed |
+| PBX/FreeSWITCH restart while active | router closes every active session (`outcome="pbx_restart"`), writes a closed record for each, notifies the pipeline |
+| Restart with no active sessions | no-op, returns `[]`, never hangs |
+| Signal for a session the adapter never saw | `UnknownSessionError` (fail closed, no implicit re-attach) |
+| Double close | `InvalidSipStateError` |
+
+Restart recovery is synchronous bookkeeping, not reconnection: the adapter
+does not silently re-register or resume a caller after a restart.
+
+## 7. Error taxonomy
+
+All errors derive from `SipAdapterError` and are fail closed.
+
+| Class | Parent | Raised when | Caller action |
+| --- | --- | --- | --- |
+| `SipConfigError` | `SipAdapterError` | bad mapping/trunk/session config | fix config, refuse to start |
+| `TrunkNotConfiguredError` | `SipConfigError` | carrier action without a trunk | refuse; stay inbound-only |
+| `OutboundBlockedError` | `SipAdapterError` | `dial()` (blocked on user) | do not retry until authorized |
+| `SipRoutingError` | `SipAdapterError` | routing decision failed | refuse the call |
+| `UnboundIdentityError` | `SipRoutingError` | routed pubkey has no SID/CARD | refuse before audio |
+| `UnmappedDidError` | `LookupError` | DID has no route | refuse before audio |
+| `SipSessionError` | `SipAdapterError` | session lifecycle problem | drop the leg, log it |
+| `UnknownSessionError` | `SipSessionError` | session id not known here | treat as gone, log it |
+| `InvalidSipStateError` | `SipSessionError` | operation invalid in this state | ignore or close cleanly |
+| `SipDtmfError` | `SipAdapterError` | bad digits | reject the burst, keep the call |
+| `SipTransferError` | `SipAdapterError` | bad target / credentials in URI | refuse the transfer |
+
+`UnmappedDidError` keeps its original `LookupError` base so existing bridge
+code that catches it is unchanged.
+
+## 8. Call records (usage accounting)
+
+Every accepted call and every refusal produces one record; they are
+exportable as dicts or JSONL.
+
+| Field | Meaning |
+| --- | --- |
+| `call_id` | record id (equals the session id for accepted calls) |
+| `direction` | `inbound` |
+| `did` | normalised E.164 DID that was dialled |
+| `agent_pubkey_hex`, `agent_npub` | routed identity, `null` when unmapped |
+| `sid`, `card_id` | identity binding, `null` when unbound |
+| `started_at`, `ended_at` | ISO-8601 UTC; `ended_at` is `null` while active |
+| `duration_s` | seconds, `0.0` for refusals |
+| `outcome` | `answered`, `hangup`, `pbx_restart`, `failed`, `refused_unmapped_did`, `refused_unbound_identity` |
+| `detail` | short human-readable reason, no credentials |
+
+Refused calls are recorded *before* audio and are never handed to the voice
+pipeline.
+
+## 9. Out of scope here
+
+- SIP/TLS transport, RTP/SRTP media, WebRTC negotiation (owned by
+  Helixmain/FreeSWITCH and the caller PWA).
+- Carrier credentials, trunk registration, number purchase (blocked on the
+  user; agent-phone only stores a `TrunkConfig.reference`).
+- STT/agent/TTS internals; this repo defines the port and hands over a
+  bound session.
+- Multi-tenant billing; records are usage facts, not invoices.
+
+## 10. Lock-ins
+
+- DID routing is Nostr-pubkey-addressed (`DidRoute.agent_pubkey_hex`), so a
+  PSTN leg always terminates at an npub-rooted identity.
+- Session binding requires a SID and a Card.md hash; a deployment without
+  the identity-binding service must still supply both or every call is
+  refused.
+- The adapter is stateful per process: a restart loses in-memory sessions
+  by design (closed and logged), not resumed.
