@@ -37,6 +37,7 @@ routing, logging and recovery layers can be tested without a PBX.
 from __future__ import annotations
 
 import abc
+import hashlib
 import re
 import time
 import uuid
@@ -66,6 +67,7 @@ __all__ = [
     "InvalidSipStateError",
     "SipDtmfError",
     "SipTransferError",
+    "SipPipelineError",
     "SipCallState",
     "ACTIVE_STATES",
     "SipSession",
@@ -76,6 +78,8 @@ __all__ = [
     "UnmappedDidError",
     "validate_dtmf",
     "validate_transfer_target",
+    "validate_sid",
+    "card_id_for",
 ]
 
 # DTMF as accepted on a telephone keypad (A-D exist on trunk/special sets).
@@ -133,6 +137,10 @@ class SipTransferError(SipAdapterError):
     """Invalid transfer target, or a transfer from an invalid state."""
 
 
+class SipPipelineError(SipAdapterError):
+    """The shared STT/agent/TTS pipeline failed to accept an accepted call."""
+
+
 # -- session model ----------------------------------------------------------
 
 
@@ -163,6 +171,18 @@ def _validate_sid(sid: object) -> str:
     if not _SID_RE.match(normalized):
         raise SipConfigError("sid must be 1-128 non-whitespace characters")
     return normalized
+
+
+def validate_sid(sid: object) -> str:
+    """Public SID check used by both the session model and the card registry."""
+    return _validate_sid(sid)
+
+
+def card_id_for(card_md: str) -> str:
+    """Content hash of a Card.md document: ``sha256:`` + 64 lowercase hex."""
+    if not isinstance(card_md, str) or not card_md.strip():
+        raise SipConfigError("card_md must be a non-empty Card.md document")
+    return "sha256:" + hashlib.sha256(card_md.encode("utf-8")).hexdigest()
 
 
 def _validate_card_id(card_id: object) -> str:

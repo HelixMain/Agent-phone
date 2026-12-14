@@ -1,0 +1,12 @@
+[
+  {
+    "agent_pubkey_hex": "aabfe5b8b1b76d1794e4865fea755f652cdbe10b412df6d86a2f12002c432589",
+    "sid": "sid:demo-voice-a",
+    "card_md": "# Demo Voice A\n\nRole: inbound reception agent (fictional).\nCallable via the loopback DID +15550100100 only.\nNo credentials, no carrier account, no real number.\n"
+  },
+  {
+    "agent_pubkey_hex": "3ad81a52d564f6b04eaa37ffaac4fdd80f42c21fe18b7ba52d477ccc06da72ee",
+    "sid": "sid:demo-voice-b",
+    "card_md": "# Demo Voice B\n\nRole: second loopback agent (fictional).\nCallable via the loopback DID +15550100101 only.\nNo credentials, no carrier account, no real number.\n"
+  }
+]

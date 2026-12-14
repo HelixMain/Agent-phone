@@ -37,6 +37,14 @@ from .did_mapping import (
     UnmappedDidError,
     load_did_mapping,
     normalize_did,
+    normalize_pubkey_hex,
+)
+from .inbound import (
+    InboundRouter,
+    SidCard,
+    SidCardRegistry,
+    VoicePipelinePort,
+    load_sid_cards,
 )
 from .presence import build_relay_list, build_heartbeat, HeartbeatLoop
 from .voicemail import build_voicemail_engram
@@ -51,6 +59,7 @@ from .sip_adapter import (
     SipCallState,
     SipConfigError,
     SipDtmfError,
+    SipPipelineError,
     SipRoutingError,
     SipSession,
     SipSessionError,
@@ -127,6 +136,12 @@ __all__ = [
     "UnmappedDidError",
     "load_did_mapping",
     "normalize_did",
+    "normalize_pubkey_hex",
+    "InboundRouter",
+    "SidCard",
+    "SidCardRegistry",
+    "VoicePipelinePort",
+    "load_sid_cards",
     "build_relay_list",
     "build_heartbeat",
     "HeartbeatLoop",
@@ -143,6 +158,7 @@ __all__ = [
     "SipDtmfError",
     "SipRoutingError",
     "SipSession",
+    "SipPipelineError",
     "SipSessionError",
     "SipTransferError",
     "TelephonyAdapter",

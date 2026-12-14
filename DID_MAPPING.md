@@ -100,6 +100,27 @@ Fixture file format — a JSON list of route objects, nothing else:
 3. Route to the agent by `agent_pubkey_hex`/`agent_npub` only — never put
    an `nsec`, SIP password, or carrier token into the mapping fixture.
 
+## From DID to a bound session (SID + CARD)
+
+A DID only selects the agent identity. To hand the call to the voice
+pipeline, the routed pubkey needs its public binding: the identity-binding
+service's `sid` and the agent's Card.md (hashed into `card_id`). That lives
+in [`fixtures/sid_cards.json`](fixtures/sid_cards.json) and
+`agent_phone/inbound.py` (`SidCardRegistry`, `InboundRouter`), with the same
+fail-closed rules: public fields only, duplicate pubkeys rejected, unknown
+identity refused before audio.
+
+```python
+from agent_phone import InboundRouter, load_did_mapping, load_sid_cards
+
+router = InboundRouter(load_did_mapping("fixtures/did_routes.json"),
+                       load_sid_cards("fixtures/sid_cards.json"))
+session = router.route("+15550100100")   # ringing, bound to sid + card_id
+```
+
+Runnable example: [`examples/loopback_inbound.py`](examples/loopback_inbound.py).
+Full telephony contract: [`docs/sip-adapter-contract.md`](docs/sip-adapter-contract.md).
+
 ## Tests
 
 `tests/test_did_mapping.py` covers: exact-one-agent resolution, separator
