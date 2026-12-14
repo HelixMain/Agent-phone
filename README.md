@@ -177,18 +177,48 @@ NOW as an interim carrier while the sovereign stack matures:
   standing autonomous-work authorization — requires the owner's own explicit
   message naming the specific flag to enable.
 
+## Clean install (fresh machine)
+
+Requirements: Python 3.11+ and the sibling `minipae` checkout (not on any
+package index, so it is installed editable next to this repo):
+
+```
+business/repos/
+  agent-phone/   <- this repo
+  minipae/       <- sibling dependency
+```
+
+From the repo root, on a fresh machine:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m pytest -q
+```
+
+- Expected without the optional Reticulum extras: `168 passed, 6 skipped`.
+  With `rns`/`lxmf` installed: `174 passed`. `requirements.txt` holds only
+  those optional off-grid extras; the core does not need them.
+- Installing `agent-phone` itself (`pip install -e .`) is a required step,
+  not an optional one.
+- Repeatable proof: [`scripts/clean_install_test.sh`](scripts/clean_install_test.sh)
+  (fresh temp dir, fresh venv, documented steps verbatim) and
+  [`scripts/upgrade_test.sh c05de82 HEAD`](scripts/upgrade_test.sh)
+  (pull-then-install in the same venv). Both print one `exit=<code>` per
+  step; details in [`docs/operations.md`](docs/operations.md).
+
 ## Running the tests
 
 ```bash
-# from a checkout where ../minipae exists (sibling repo)
+# from the repo root, with the venv above active
 python -m pytest -q
 ```
 
 - `minipae` is a sibling checkout, not a package on any index. `tests/conftest.py`
   puts `../minipae` on `sys.path` and passes the same `PYTHONPATH` to the
-  subprocess example tests, so pytest works with only `pytest` installed.
-  For everything else declare it once: `pip install -e ../minipae`
-  (see `requirements-dev.txt`).
+  subprocess example tests, so the suite also runs before the editable
+  install; `requirements-dev.txt` installs it (`-e ../minipae`).
 - Reticulum/LXMF is optional: `tests/test_reticulum.py` skips cleanly when
   `rns` is absent or older than the capabilities it needs. Tested against
   `rns` 1.6.2; `requirements.txt` carries the off-grid extras.

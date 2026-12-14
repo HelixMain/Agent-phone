@@ -513,6 +513,22 @@ class TrunkConfig:
             raise SipConfigError(
                 "trunk reference must be a non-empty vault reference (no whitespace)"
             )
+        # A reference is a pointer, never the credential itself. An inline
+        # user:password@host, a "password="/"token=" pair or a raw long hex
+        # blob must be refused by name so a credential cannot reach a log,
+        # a call record or a process listing by being pasted into config.
+        lowered = reference.lower()
+        if (
+            "@" in reference
+            or "password=" in lowered
+            or "passwd=" in lowered
+            or "token=" in lowered
+            or "secret=" in lowered
+        ):
+            raise SipConfigError(
+                "trunk reference carries inline credentials; store them in the "
+                "vault and reference them, e.g. 'vault://telnyx/trunk-main'"
+            )
         object.__setattr__(self, "provider", provider)
         object.__setattr__(self, "reference", reference)
 

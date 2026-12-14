@@ -54,7 +54,7 @@ from .inbound import (
 )
 from .presence import build_relay_list, build_heartbeat, HeartbeatLoop
 from .voicemail import build_voicemail_engram
-from .nip46 import PhoneSigner
+from .nip46 import BunkerUnavailableError, PhoneSigner
 from .sip_adapter import (
     ACTIVE_STATES,
     DtmfEvent,
@@ -175,6 +175,7 @@ __all__ = [
     "HeartbeatLoop",
     "build_voicemail_engram",
     "PhoneSigner",
+    "BunkerUnavailableError",
     "ACTIVE_STATES",
     "DtmfEvent",
     "FreeSwitchAdapter",
