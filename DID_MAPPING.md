@@ -51,6 +51,46 @@ except UnmappedDidError:
   `did in mapping`, `len(mapping)`, `mapping.to_dicts()` (credential-free).
 - `normalize_did(raw) -> str` — E.164 normalisation/validation.
 
+## Bridge-consumption contract (Helixmain/OpenBot side)
+
+Runnable example: [`examples/did_bridge_consumption.py`](examples/did_bridge_consumption.py)
+(`python examples/did_bridge_consumption.py` from the repo root;
+importable as `route_inbound_call(mapping, did)`). It is tested in-repo by
+`tests/test_did_bridge_example.py` without touching any other repo.
+
+Exact import snippet for Helixmain/OpenBot to copy:
+
+```python
+from agent_phone import load_did_mapping, UnmappedDidError
+
+mapping = load_did_mapping('fixtures/did_routes.json')
+route = mapping.resolve(did)              # DidRoute for a mapped DID
+peer_pubkey_hex = route.agent_pubkey_hex  # exactly one agent per DID
+# Unknown DID -> UnmappedDidError -> bridge MUST refuse the call.
+# There is no default agent and no wildcard route.
+```
+
+Fixture file format — a JSON list of route objects, nothing else:
+
+```json
+[
+  {"did": "+15550100100", "agent_pubkey_hex": "<64 hex chars>"},
+  {"did": "+15550100101", "agent_pubkey_hex": "<64 hex chars>",
+   "agent_npub": "npub1..."}
+]
+```
+
+- Allowed fields per entry: `did`, `agent_pubkey_hex` (alias `pubkey_hex`),
+  and optional `agent_npub` (must decode to the same pubkey). Any other
+  field — credential-shaped (`nsec`, `seckey`, `password`, `token`, SIP /
+  carrier credentials, …) or merely unexpected — is rejected at load.
+- Duplicate DIDs (after E.164 normalisation) are rejected at load with
+  `ValueError`; a mapping that fails to load must refuse all DIDs.
+- The mapping carries **no credentials**: public identifiers only (`did`,
+  pubkey hex, npub). Keys/passwords live in the consumer's vault, never here.
+- Shipped fixture numbers are fictional (`+1555010010x`); no real DID is
+  assigned or bought by this repo.
+
 ## Consumer contract (telephony bridge side)
 
 1. Load the mapping at startup; a load error means refuse all DIDs
@@ -66,3 +106,6 @@ except UnmappedDidError:
 normalisation, unmapped-DID failure, duplicate-DID load failure, invalid
 DID/pubkey rejection, credential/extra-field rejection, `agent_npub`
 mismatch rejection, and loading the shipped fixture file.
+`tests/test_did_bridge_example.py` covers the bridge example above:
+importing it, routing a mapped DID, refusing an unknown DID with no
+default agent, and running it as a script from the repo root.
