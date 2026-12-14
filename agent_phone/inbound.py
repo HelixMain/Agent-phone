@@ -100,6 +100,7 @@ class CallRecord:
     agent_pubkey_hex: str | None = None
     sid_id: str | None = None
     card_id: str | None = None
+    card_hash: str | None = None
     acting_hash: str | None = None
     detail: str | None = None
 
@@ -128,6 +129,7 @@ class CallRecord:
             "agent_npub": self.agent_npub,
             "sid_id": self.sid_id,
             "card_id": self.card_id,
+            "card_hash": self.card_hash,
             "acting_hash": self.acting_hash,
             "started_at": _iso(self.started_at),
             "ended_at": _iso(self.ended_at),
@@ -311,6 +313,7 @@ class InboundRouter:
             pubkey=binding.pubkey,
             sid_id=binding.sid_id,
             card_id=binding.card_id,
+            card_hash=binding.card_hash,
             acting_hash=binding.acting_hash,
             created_at=at,
         )
@@ -325,6 +328,7 @@ class InboundRouter:
             agent_pubkey_hex=session.agent_pubkey_hex,
             sid_id=session.sid_id,
             card_id=session.card_id,
+            card_hash=session.card_hash,
             acting_hash=session.acting_hash,
         ))
 

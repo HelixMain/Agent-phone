@@ -69,7 +69,8 @@ def _hash(text: str) -> str:
 def _binding(identity, *, sid_id="sid_test-agent", door="telephone") -> AgentBinding:
     return AgentBinding(
         sid_id=sid_id,
-        card_id=_hash("card"),
+        card_id="dna_test_agent",
+        card_hash=_hash("card"),
         acting_hash=_hash("acting"),
         pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
         door=door,
@@ -91,7 +92,8 @@ def test_mapped_did_creates_session_bound_to_its_sid_and_card(mapping, cards, id
     assert session.did == "+15550100100"
     assert session.agent_pubkey_hex == identity.pubkey_hex
     assert session.sid_id == "sid_test-agent"
-    assert session.card_id == _hash("card")          # bare hex, no sha256: prefix
+    assert session.card_id == "dna_test_agent"      # an id, not a digest (D9)
+    assert session.card_hash == _hash("card")       # bare hex, no sha256: prefix
     assert session.acting_hash == _hash("acting")
     assert session.pubkey.alg == "secp256k1-xonly"
     assert session in pipeline.started  # handed to STT/agent/TTS exactly once
@@ -180,7 +182,8 @@ def test_shipped_fixtures_cover_every_mapped_did():
     # Public references only: no card body, no credentials in a record.
     for record in bindings.to_records():
         assert set(record) <= {
-            "sid_id", "card_id", "acting_hash", "pubkey", "door",
+            "schema", "sid_id", "card_id", "card_hash", "acting_hash",
+            "pubkey", "door",
             "issued_at", "expires_at", "signer_pubkey", "signature", "carrier",
         }
         assert record["door"] == "telephone"

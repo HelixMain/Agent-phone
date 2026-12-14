@@ -49,7 +49,8 @@ def _session(identity: Identity, did="+15550100100", state=SipCallState.RINGING)
         did=did,
         pubkey=_pubkey(identity),
         sid_id="sid_demo-voice-a",
-        card_id=_hash("# Agent A card"),
+        card_id="dna_agent_a",
+        card_hash=_hash("# Agent A card"),
         acting_hash=_hash("acting-a"),
     )
     session.state = state
@@ -186,9 +187,15 @@ def test_session_binding_fields_are_validated(identity):
     with pytest.raises(IdentityBindingError, match=SID_ID_GRAMMAR.replace("^","").replace("$","")):
         SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid:demo",
                    card_id=_hash("card"), acting_hash=_hash("acting"))
-    with pytest.raises(IdentityBindingError):
+    with pytest.raises(IdentityBindingError, match="card_id"):
         SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid_demo",
-                   card_id="not-a-hash", acting_hash=_hash("acting"))
+                   card_id="no", acting_hash=_hash("acting"))
+    with pytest.raises(IdentityBindingError, match="card_id"):
+        SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid_demo",
+                   card_id="dna_ok, spaced", acting_hash=_hash("acting"))
+    with pytest.raises(IdentityBindingError, match="card_hash"):
+        SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid_demo",
+                   card_id="dna_ok", card_hash="not-a-hash", acting_hash=_hash("acting"))
     with pytest.raises(ValueError):
         SipSession(did="5550100", pubkey=pubkey, sid_id="sid_demo",
                    card_id=_hash("card"), acting_hash=_hash("acting"))
@@ -196,22 +203,25 @@ def test_session_binding_fields_are_validated(identity):
         SipSession(did="+15550100100", pubkey=identity.pubkey_hex,  # bare string, D6
                    sid_id="sid_demo", card_id=_hash("card"), acting_hash=_hash("acting"))
     session = SipSession(did="+1 555-010-0100", pubkey=pubkey, sid_id="sid_demo",
-                         card_id=_hash("card"), acting_hash=_hash("acting"))
+                         card_id="dna_demo", acting_hash=_hash("acting"))
     assert session.did == "+15550100100"
     assert session.agent_npub.startswith("npub1")
     assert session.agent_pubkey_hex == identity.pubkey_hex
     assert session.sid == "sid_demo"  # alias for sid_id
     assert session.binding["sid_id"] == "sid_demo"
     assert session.binding["pubkey"]["alg"] == "secp256k1-xonly"
+    assert "card_hash" in session.binding and session.card_hash is None
 
 
 def test_legacy_sha256_hash_input_is_normalised_to_bare_hex(identity):
     raw = _hash("card")
     session = SipSession(
         did="+15550100100", pubkey=_pubkey(identity), sid_id="sid_demo",
-        card_id="sha256:" + raw, acting_hash="SHA256:" + _hash("acting").upper(),
+        card_id="dna_demo", card_hash="sha256:" + raw,
+        acting_hash="SHA256:" + _hash("acting").upper(),
     )
-    assert session.card_id == raw
+    assert session.card_hash == raw
+    assert session.binding["card_hash"] == raw
     assert session.acting_hash == _hash("acting")
 
 

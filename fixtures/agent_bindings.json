@@ -1,7 +1,9 @@
 [
   {
+    "schema": "helix.agent-identity-binding/1",
     "sid_id": "sid_demo-voice-a",
-    "card_id": "a42099650e5c251e0967fb448103cea2fd69e3cb1d000b7cc22352c2832dfb52",
+    "card_id": "dna_demo_voice_a",
+    "card_hash": "a42099650e5c251e0967fb448103cea2fd69e3cb1d000b7cc22352c2832dfb52",
     "acting_hash": "79b8d3867ba87ad4ac71612ab584f0ede2f0e760349f29ef1daf271e04b8be4f",
     "pubkey": {
       "alg": "secp256k1-xonly",
@@ -9,11 +11,19 @@
       "value": "aabfe5b8b1b76d1794e4865fea755f652cdbe10b412df6d86a2f12002c432589"
     },
     "door": "telephone",
-    "issued_at": 1765660000
+    "issued_at": 1765660000,
+    "signer_pubkey": {
+      "alg": "ed25519",
+      "encoding": "hex",
+      "value": "b4685c5137f031fee69b7d2e285702c948bdaa3007d1f7fa6d6d78a82c9bd6ac"
+    },
+    "signature": "bdfd1dbc718e1128a996d983b981cdcc633b3a521cc8ab77b9cf6e2e5e9ccb6f6b065e0cc54a6f89923aeab9c97821b432fa058e6eddb176e43679ac1a84630f"
   },
   {
+    "schema": "helix.agent-identity-binding/1",
     "sid_id": "sid_demo-voice-b",
-    "card_id": "d7c5e6a38eea7409afbd5375780f8b59802e7d54b77d31713b4e8c6eaa4f5b57",
+    "card_id": "dna_demo_voice_b",
+    "card_hash": "d7c5e6a38eea7409afbd5375780f8b59802e7d54b77d31713b4e8c6eaa4f5b57",
     "acting_hash": "64e1377e9c0e7c06fcacc44527ad398085e4c3c546ea2b370d3f9aff63de0dc3",
     "pubkey": {
       "alg": "secp256k1-xonly",
@@ -21,6 +31,12 @@
       "value": "3ad81a52d564f6b04eaa37ffaac4fdd80f42c21fe18b7ba52d477ccc06da72ee"
     },
     "door": "telephone",
-    "issued_at": 1765660000
+    "issued_at": 1765660000,
+    "signer_pubkey": {
+      "alg": "ed25519",
+      "encoding": "hex",
+      "value": "77327f6dd9fdacceb9811e31335d1c5259eda77a287d9d9650c62c311bcf3842"
+    },
+    "signature": "740abdaca887d60da826360ad0dd7c0ddd3c5e49e41908e131b19b104415af8793197a0cbbc868afb9e94282d80aab889c310aa042716046b175260ca8a1ef02"
   }
 ]

@@ -8,9 +8,12 @@ re-parsed out of Card.md at call time.
 
 Record fields (all required unless marked optional):
 
+    schema        the record type, ``helix.agent-identity-binding/1``
     sid_id        SID certificate id verbatim, ``^sid_[a-z0-9][a-z0-9-]*$``
-    card_id       bare 64-char lowercase hex
+    card_id       the card id, ``^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$``
+                  (e.g. ``dna_eco_voice``), NOT a digest
     acting_hash   bare 64-char lowercase hex
+    card_hash     optional Card.md digest, bare 64-char lowercase hex
     pubkey        {"alg": ed25519|secp256k1-xonly, "encoding": hex|bech32,
                    "value": ...}
     door          browser | mesh | telephone
@@ -22,8 +25,9 @@ Record fields (all required unless marked optional):
 
 Fail-closed rules:
 
-- A record with a missing required field, an unknown field, a colon-form
-  ``sid:`` id, a prefixed hash or a bare-string pubkey is rejected at load.
+- A record with a missing required field, an unknown field (including the
+  retired ``type`` alias for ``schema``), a colon-form ``sid:`` id, a hash
+  where a card id belongs, or a bare-string pubkey is rejected at load.
 - ``lookup`` raises :class:`UnboundIdentityError` for an unknown pubkey, an
   expired record, or a record for another door.
 - The legacy ``sha256:`` hash spelling is accepted as *input* only and
@@ -48,6 +52,7 @@ from .sip_adapter import (
     PubkeyRef,
     UnboundIdentityError,
     normalize_hash_hex,
+    validate_card_id,
     validate_sid_id,
 )
 
@@ -61,9 +66,11 @@ __all__ = [
 
 RECORD_TYPE = "helix.agent-identity-binding/1"
 
-_REQUIRED = ("sid_id", "card_id", "acting_hash", "pubkey", "door")
-_OPTIONAL = ("issued_at", "expires_at", "signer_pubkey", "signature", "carrier")
-_ALLOWED = set(_REQUIRED) | set(_OPTIONAL) | {"type"}
+_REQUIRED = ("schema", "sid_id", "card_id", "acting_hash", "pubkey", "door")
+_OPTIONAL = ("card_hash", "issued_at", "expires_at", "signer_pubkey", "signature", "carrier")
+# Only fields the contract names may appear in a signed body: no ``type``
+# alias, no door-specific extras.
+_ALLOWED = set(_REQUIRED) | set(_OPTIONAL)
 _SIGNED_EXCLUDED = ("signature", "carrier")
 
 DOORS = frozenset({"browser", "mesh", "telephone"})
@@ -110,6 +117,7 @@ class AgentBinding:
     acting_hash: str
     pubkey: PubkeyRef
     door: str
+    card_hash: str | None = None
     issued_at: int | None = None
     expires_at: int | None = None
     signer_pubkey: PubkeyRef | None = None
@@ -119,8 +127,10 @@ class AgentBinding:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sid_id", validate_sid_id(self.sid_id))
-        object.__setattr__(self, "card_id", normalize_hash_hex(self.card_id, "card_id"))
+        object.__setattr__(self, "card_id", validate_card_id(self.card_id))
         object.__setattr__(self, "acting_hash", normalize_hash_hex(self.acting_hash, "acting_hash"))
+        if self.card_hash is not None:
+            object.__setattr__(self, "card_hash", normalize_hash_hex(self.card_hash, "card_hash"))
         if not isinstance(self.pubkey, PubkeyRef):
             raise IdentityBindingError(
                 "pubkey must be an object {alg, encoding, value}, never a bare string"
@@ -154,9 +164,15 @@ class AgentBinding:
         missing = [name for name in _REQUIRED if name not in record]
         if missing:
             raise IdentityBindingError(f"{RECORD_TYPE} record is missing fields {missing}")
+        schema = record["schema"]
+        if schema != RECORD_TYPE:
+            raise IdentityBindingError(
+                f"record schema must be {RECORD_TYPE!r}, got {schema!r}"
+            )
         return cls(
             sid_id=record["sid_id"],
             card_id=record["card_id"],
+            card_hash=record.get("card_hash"),
             acting_hash=record["acting_hash"],
             pubkey=PubkeyRef.from_dict(record["pubkey"]),
             door=record["door"],
@@ -197,13 +213,19 @@ class AgentBinding:
 
     def to_record(self) -> dict:
         """The full record as issued (round-trip; used by fixtures/export)."""
-        return dict(self.record) if self.record else {
+        if self.record:
+            return dict(self.record)
+        record = {
+            "schema": RECORD_TYPE,
             "sid_id": self.sid_id,
             "card_id": self.card_id,
             "acting_hash": self.acting_hash,
             "pubkey": self.pubkey.to_dict(),
             "door": self.door,
         }
+        if self.card_hash is not None:
+            record["card_hash"] = self.card_hash
+        return record
 
 
 class AgentBindingRegistry:

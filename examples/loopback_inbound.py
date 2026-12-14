@@ -10,7 +10,7 @@ Contract shown here
   ``fixtures/agent_bindings.json`` (``helix.agent-identity-binding/1``
   records: SID id, card id, acting hash, declared pubkey).
 - A mapped DID creates a ringing ``SipSession`` whose ``sid_id``,
-  ``card_id``, ``acting_hash`` and ``pubkey`` come from that binding block.
+  ``card_id``, ``card_hash``, ``acting_hash`` and ``pubkey`` come from that block.
 - An unmapped DID raises ``UnmappedDidError`` and is refused before any audio
   or pipeline work; there is no default agent.
 - A mapped DID whose identity has no card raises ``UnboundIdentityError`` and
@@ -47,6 +47,7 @@ class RecordingPipeline:
                 "session_id": session.session_id,
                 "sid_id": session.sid_id,
                 "card_id": session.card_id,
+                "card_hash": session.card_hash,
                 "acting_hash": session.acting_hash,
             }
         )
@@ -69,6 +70,7 @@ def main() -> int:
         "did": session.did,
         "sid_id": session.sid_id,
         "card_id": session.card_id,
+        "card_hash": session.card_hash,
         "acting_hash": session.acting_hash,
         "agent_npub": session.agent_npub,
         "state": session.state.value,

@@ -78,8 +78,10 @@ __all__ = [
     "UnmappedDidError",
     "PubkeyRef",
     "SID_ID_GRAMMAR",
+    "CARD_ID_GRAMMAR",
     "HASH_GRAMMAR",
     "normalize_hash_hex",
+    "validate_card_id",
     "validate_sid_id",
     "validate_dtmf",
     "validate_transfer_target",
@@ -99,6 +101,10 @@ _SID_ID_RE = re.compile(SID_ID_GRAMMAR)
 HASH_GRAMMAR = r"^[0-9a-f]{64}$"
 _HASH_HEX_RE = re.compile(HASH_GRAMMAR)
 _LEGACY_HASH_PREFIX = "sha256:"
+# The card ID is the identity-binding service's card identifier, NOT a digest:
+# the Card.md digest lives in the optional ``card_hash`` field (D9).
+CARD_ID_GRAMMAR = r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$"
+_CARD_ID_RE = re.compile(CARD_ID_GRAMMAR)
 
 _ALGS = frozenset({"ed25519", "secp256k1-xonly"})
 _ENCODINGS = frozenset({"hex", "bech32"})
@@ -224,6 +230,24 @@ def normalize_hash_hex(value: object, field: str = "hash") -> str:
     return normalized
 
 
+def validate_card_id(card_id: object) -> str:
+    """Card identifier per agent-identity-binding/1 (D9), e.g. ``dna_eco_voice``.
+
+    This is an id, not a hash: a 64-hex digest belongs in ``card_hash`` and is
+    refused here so a record can never quietly report a digest as its card id.
+    """
+    if not isinstance(card_id, str):
+        raise IdentityBindingError("card_id must be a string")
+    normalized = card_id.strip()
+    if not _CARD_ID_RE.match(normalized):
+        raise IdentityBindingError(
+            f"invalid card_id {card_id!r}: expected {CARD_ID_GRAMMAR} "
+            "(the card id, e.g. 'dna_eco_voice'); a Card.md digest belongs in "
+            "the optional card_hash field"
+        )
+    return normalized
+
+
 @dataclass(frozen=True)
 class PubkeyRef:
     """A public key with its algorithm and encoding declared (contract D6).
@@ -313,7 +337,8 @@ class PubkeyRef:
 class SipSession:
     """One inbound call, bound to one agent-identity-binding/1 record.
 
-    ``sid_id`` is the SID certificate id, ``card_id`` and ``acting_hash`` are
+    ``sid_id`` is the SID certificate id, ``card_id`` is the card id,
+    ``card_hash`` (optional) and ``acting_hash`` are
     bare lowercase hex, and ``pubkey`` declares its algorithm and encoding.
     Every value comes from the tenant's explicit binding block; nothing is
     parsed out of Card.md at call time. Public references only, no keys.
@@ -324,6 +349,7 @@ class SipSession:
     sid_id: str
     card_id: str
     acting_hash: str
+    card_hash: str | None = None
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     direction: str = "inbound"
     state: SipCallState = SipCallState.RINGING
@@ -341,8 +367,10 @@ class SipSession:
                 "pubkey must be a PubkeyRef {alg, encoding, value}, not a bare string"
             )
         self.sid_id = validate_sid_id(self.sid_id)
-        self.card_id = normalize_hash_hex(self.card_id, "card_id")
+        self.card_id = validate_card_id(self.card_id)
         self.acting_hash = normalize_hash_hex(self.acting_hash, "acting_hash")
+        if self.card_hash is not None:
+            self.card_hash = normalize_hash_hex(self.card_hash, "card_hash")
         if self.direction != "inbound":
             raise SipConfigError("only inbound sessions are created in this repo")
 
@@ -369,6 +397,7 @@ class SipSession:
         return {
             "sid_id": self.sid_id,
             "card_id": self.card_id,
+            "card_hash": self.card_hash,
             "acting_hash": self.acting_hash,
             "pubkey": self.pubkey.to_dict(),
         }

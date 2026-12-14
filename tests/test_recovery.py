@@ -68,7 +68,8 @@ def _hash(text: str) -> str:
 def cards(identity):
     return AgentBindingRegistry([AgentBinding(
         sid_id="sid_test-agent",
-        card_id=_hash("card"),
+        card_id="dna_test_agent",
+        card_hash=_hash("card"),
         acting_hash=_hash("acting"),
         pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
         door="telephone",

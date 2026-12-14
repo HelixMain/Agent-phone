@@ -31,6 +31,7 @@ RECORD_KEYS = {
     "agent_npub",
     "sid_id",
     "card_id",
+    "card_hash",
     "acting_hash",
     "started_at",
     "ended_at",
@@ -85,7 +86,8 @@ def _hash(text: str) -> str:
 def cards(identity):
     return AgentBindingRegistry([AgentBinding(
         sid_id="sid_test-agent",
-        card_id=_hash("card"),
+        card_id="dna_test_agent",
+        card_hash=_hash("card"),
         acting_hash=_hash("acting"),
         pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
         door="telephone",
@@ -103,7 +105,8 @@ def test_accepted_call_records_start_fields_then_hangup_duration(mapping, cards,
     assert open_record.agent_pubkey_hex == identity.pubkey_hex
     assert open_record.agent_npub == identity.npub
     assert open_record.sid_id == "sid_test-agent"
-    assert open_record.card_id == _hash("card")
+    assert open_record.card_id == "dna_test_agent"
+    assert open_record.card_hash == _hash("card")
     assert open_record.acting_hash == _hash("acting")
     assert open_record.outcome == "in_progress"
     assert open_record.ended_at is None
@@ -134,7 +137,8 @@ def test_refused_unmapped_call_is_recorded_without_identity(mapping, cards):
     assert refused.outcome == "refused_unmapped_did"
     assert refused.did == "+15550100199"
     assert (refused.agent_pubkey_hex is None and refused.sid_id is None
-            and refused.card_id is None and refused.acting_hash is None)
+            and refused.card_id is None and refused.card_hash is None
+            and refused.acting_hash is None)
     assert refused.ended_at == refused.started_at  # closed at refusal time
     assert refused.duration_s == 0.0
     assert refused.open is False
