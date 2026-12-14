@@ -46,6 +46,15 @@ from .binding import (
     AgentBindingRegistry,
     load_agent_bindings,
 )
+from .rate_limit import (
+    RATE_LIMIT_ABUSE_CODE,
+    RATE_LIMITED_CODE,
+    AbuseAlert,
+    RateLimitConfig,
+    RateLimitConfigError,
+    RateLimitExceededError,
+    RateLimiter,
+)
 from .inbound import (
     CallLog,
     CallRecord,
@@ -156,6 +165,13 @@ __all__ = [
     "normalize_did",
     "normalize_pubkey_hex",
     "InboundRouter",
+    "RATE_LIMITED_CODE",
+    "RATE_LIMIT_ABUSE_CODE",
+    "AbuseAlert",
+    "RateLimitConfig",
+    "RateLimitConfigError",
+    "RateLimitExceededError",
+    "RateLimiter",
     "CallLog",
     "CallRecord",
     "AgentBinding",

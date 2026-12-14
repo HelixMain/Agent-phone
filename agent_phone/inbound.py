@@ -14,6 +14,9 @@ Refusals happen *before* any audio or pipeline work:
 - unmapped DID -> :class:`~agent_phone.did_mapping.UnmappedDidError`
 - mapped DID with no ``helix.agent-identity-binding/1`` record, an expired
   record, or a record for another door -> :class:`UnboundIdentityError`
+- per-DID accepted-call budget exhausted -> :class:`RateLimitExceededError`
+  (code ``RATE_LIMITED``), before session/PBX/pipeline; first offence in a
+  window emits one ``RATE_LIMIT_ABUSE`` alert to the injected sink
 
 The binding block is explicit per tenant (``sid_id``, ``card_id``,
 ``acting_hash``, declared pubkey); nothing is parsed out of Card.md at call
@@ -35,6 +38,7 @@ import minipae
 
 from .binding import AgentBinding, AgentBindingRegistry, load_agent_bindings
 from .did_mapping import DidMapping, UnmappedDidError, normalize_did
+from .rate_limit import AbuseAlert, RateLimitConfig, RateLimiter, RateLimitExceededError
 from .sip_adapter import (
     FreeSwitchAdapter,
     SipConfigError,
@@ -55,6 +59,10 @@ __all__ = [
     "load_agent_bindings",
     "UnmappedDidError",
     "UnboundIdentityError",
+    "AbuseAlert",
+    "RateLimitConfig",
+    "RateLimiter",
+    "RateLimitExceededError",
 ]
 
 
@@ -209,7 +217,17 @@ class InboundRouter:
         log: CallLog | None = None,
         *,
         clock: Callable[[], float] | None = None,
+        rate_limit: RateLimitConfig | object | None = None,
+        alert_sink: Callable[[AbuseAlert], None] | None = None,
     ):
+        # Bounded by default (§13): None means the default config, never
+        # unlimited. A RateLimiter instance may be injected directly.
+        if isinstance(rate_limit, RateLimiter):
+            self._rate_limiter = rate_limit
+        else:
+            self._rate_limiter = RateLimiter(
+                rate_limit, clock=clock or time.time, alert_sink=alert_sink
+            )
         if not isinstance(mapping, DidMapping):
             raise SipConfigError("InboundRouter requires a DidMapping")
         if not isinstance(bindings, AgentBindingRegistry):
@@ -241,6 +259,14 @@ class InboundRouter:
     @property
     def bindings(self) -> AgentBindingRegistry:
         return self._bindings
+
+    @property
+    def rate_limiter(self) -> RateLimiter:
+        return self._rate_limiter
+
+    @property
+    def abuse_alerts(self) -> tuple[AbuseAlert, ...]:
+        return tuple(self._rate_limiter.alerts)
 
     @property
     def sessions(self) -> tuple[SipSession, ...]:
@@ -304,6 +330,25 @@ class InboundRouter:
                 ended_at=at,
                 outcome="refused_unbound_identity",
                 agent_pubkey_hex=route.agent_pubkey_hex,
+                detail=str(exc),
+            ))
+            raise
+
+        try:
+            self._rate_limiter.check_and_record(route.did, now=at)
+        except RateLimitExceededError as exc:
+            self._log.add(CallRecord(
+                call_id=uuid.uuid4().hex,
+                did=route.did,
+                direction="inbound",
+                started_at=at,
+                ended_at=at,
+                outcome="refused_rate_limited",
+                agent_pubkey_hex=route.agent_pubkey_hex,
+                sid_id=binding.sid_id,
+                card_id=binding.card_id,
+                card_hash=binding.card_hash,
+                acting_hash=binding.acting_hash,
                 detail=str(exc),
             ))
             raise

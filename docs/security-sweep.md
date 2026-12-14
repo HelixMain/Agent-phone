@@ -82,10 +82,17 @@ stdlib. `rns`/`lxmf` are optional and only imported by
    secret. An attacker who can spoof a DID at the carrier can reach a mapped
    agent. Mitigation is carrier-side (STIR/SHAKEN, trunk allow-list), which is
    blocked on the user together with the trunk.
-4. **Residual — no rate limit on accepted calls.** The router creates a
-   session and calls the pipeline for every mapped DID; throttling belongs to
-   the PBX dialplan or the pipeline, not this interface. Recorded in the
-   contract doc as an adapter-boundary concern.
+4. **Closed — accepted-call rate limiting (§13).** `InboundRouter` now runs
+   every mapped+bound DID through a bounded `RateLimiter`
+   (`agent_phone/rate_limit.py`) before session creation, PBX registration
+   or the pipeline: per-DID fixed window, bounded/expiring tracked-actor
+   state, `RATE_LIMITED` refusal recorded in the call log, and one
+   `RATE_LIMIT_ABUSE` alert per actor per window to the injected sink
+   (later offences counted, not re-alerted). Bad config (incl. unknown
+   mapping keys, non-positive/non-finite window, bools) raises
+   `RateLimitConfigError` by name; there is no disable switch and the
+   default is bounded (120/60s per DID) — never silently unlimited.
+   Approval gates for sensitive actions remain out of scope here.
 5. **Residual — relay trust.** Relays can drop or delay a gift wrap (or a
    heartbeat), but cannot forge one: every accepted signal passes
    `verify_event` and the sender is the verified seal/wrap signer. Lost
