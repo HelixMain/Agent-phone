@@ -10,13 +10,14 @@ import pathlib
 import pytest
 
 from agent_phone import (
+    AgentBinding,
+    AgentBindingRegistry,
     CallLog,
     CallRecord,
     DidMapping,
     Identity,
     InboundRouter,
-    SidCard,
-    SidCardRegistry,
+    PubkeyRef,
     SipPipelineError,
     SipSessionError,
 )
@@ -28,8 +29,9 @@ RECORD_KEYS = {
     "did",
     "agent_pubkey_hex",
     "agent_npub",
-    "sid",
+    "sid_id",
     "card_id",
+    "acting_hash",
     "started_at",
     "ended_at",
     "duration_s",
@@ -75,12 +77,18 @@ def mapping(identity):
     return DidMapping([{"did": "+15550100100", "agent_pubkey_hex": identity.pubkey_hex}])
 
 
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 @pytest.fixture()
 def cards(identity):
-    return SidCardRegistry([SidCard(
-        agent_pubkey_hex=identity.pubkey_hex,
-        sid="sid:test-agent",
-        card_md="# Test Agent\n",
+    return AgentBindingRegistry([AgentBinding(
+        sid_id="sid_test-agent",
+        card_id=_hash("card"),
+        acting_hash=_hash("acting"),
+        pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
+        door="telephone",
     )])
 
 
@@ -94,8 +102,9 @@ def test_accepted_call_records_start_fields_then_hangup_duration(mapping, cards,
     assert open_record.did == "+15550100100"
     assert open_record.agent_pubkey_hex == identity.pubkey_hex
     assert open_record.agent_npub == identity.npub
-    assert open_record.sid == "sid:test-agent"
-    assert open_record.card_id == "sha256:" + hashlib.sha256(b"# Test Agent\n").hexdigest()
+    assert open_record.sid_id == "sid_test-agent"
+    assert open_record.card_id == _hash("card")
+    assert open_record.acting_hash == _hash("acting")
     assert open_record.outcome == "in_progress"
     assert open_record.ended_at is None
     assert open_record.duration_s == 0.0
@@ -124,7 +133,8 @@ def test_refused_unmapped_call_is_recorded_without_identity(mapping, cards):
     refused = records[0]
     assert refused.outcome == "refused_unmapped_did"
     assert refused.did == "+15550100199"
-    assert refused.agent_pubkey_hex is None and refused.sid is None and refused.card_id is None
+    assert (refused.agent_pubkey_hex is None and refused.sid_id is None
+            and refused.card_id is None and refused.acting_hash is None)
     assert refused.ended_at == refused.started_at  # closed at refusal time
     assert refused.duration_s == 0.0
     assert refused.open is False
@@ -132,7 +142,7 @@ def test_refused_unmapped_call_is_recorded_without_identity(mapping, cards):
 
 
 def test_refused_unbound_identity_keeps_the_routed_pubkey(mapping, identity):
-    router = InboundRouter(mapping, SidCardRegistry())
+    router = InboundRouter(mapping, AgentBindingRegistry())
 
     with pytest.raises(Exception) as err:
         router.route("+15550100100")
@@ -142,7 +152,8 @@ def test_refused_unbound_identity_keeps_the_routed_pubkey(mapping, identity):
     assert refused.outcome == "refused_unbound_identity"
     assert refused.did == "+15550100100"
     assert refused.agent_pubkey_hex == identity.pubkey_hex
-    assert refused.sid is None and refused.card_id is None
+    assert refused.sid_id is None and refused.card_id is None
+    assert refused.acting_hash is None
 
 
 def test_malformed_did_is_recorded_as_invalid_not_routed(mapping, cards):

@@ -1,7 +1,8 @@
-"""Loopback inbound routing: mapped DID -> SID/CARD session, refusal before audio.
+"""Loopback inbound routing: mapped DID -> bound session, refusal before audio.
 
-Uses the shipped fictional fixtures (DIDs +1555010010x, placeholder pubkeys)
-and a fake voice pipeline, so no PBX, carrier or STT/TTS service is needed.
+Uses the shipped fictional fixtures (DIDs +1555010010x, placeholder pubkeys,
+``helix.agent-identity-binding/1`` records) and a fake voice pipeline, so no
+PBX, carrier or STT/TTS service is needed.
 """
 import hashlib
 import json
@@ -12,23 +13,24 @@ import sys
 import pytest
 
 from agent_phone import (
+    AgentBinding,
+    AgentBindingRegistry,
     DidMapping,
     Identity,
     InboundRouter,
-    SidCard,
-    SidCardRegistry,
+    PubkeyRef,
     SipCallState,
     SipConfigError,
     SipPipelineError,
     UnboundIdentityError,
     UnmappedDidError,
+    load_agent_bindings,
     load_did_mapping,
-    load_sid_cards,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DID_FIXTURE = REPO_ROOT / "fixtures" / "did_routes.json"
-CARD_FIXTURE = REPO_ROOT / "fixtures" / "sid_cards.json"
+BINDING_FIXTURE = REPO_ROOT / "fixtures" / "agent_bindings.json"
 EXAMPLE = REPO_ROOT / "examples" / "loopback_inbound.py"
 
 
@@ -60,13 +62,23 @@ def mapping(identity):
     return DidMapping([{"did": "+15550100100", "agent_pubkey_hex": identity.pubkey_hex}])
 
 
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _binding(identity, *, sid_id="sid_test-agent", door="telephone") -> AgentBinding:
+    return AgentBinding(
+        sid_id=sid_id,
+        card_id=_hash("card"),
+        acting_hash=_hash("acting"),
+        pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
+        door=door,
+    )
+
+
 @pytest.fixture()
 def cards(identity):
-    return SidCardRegistry([SidCard(
-        agent_pubkey_hex=identity.pubkey_hex,
-        sid="sid:test-agent",
-        card_md="# Test Agent\n\nFictional loopback agent.\n",
-    )])
+    return AgentBindingRegistry([_binding(identity)])
 
 
 def test_mapped_did_creates_session_bound_to_its_sid_and_card(mapping, cards, identity):
@@ -78,10 +90,10 @@ def test_mapped_did_creates_session_bound_to_its_sid_and_card(mapping, cards, id
     assert session.state is SipCallState.RINGING
     assert session.did == "+15550100100"
     assert session.agent_pubkey_hex == identity.pubkey_hex
-    assert session.sid == "sid:test-agent"
-    assert session.card_id == "sha256:" + hashlib.sha256(
-        cards.lookup(identity.pubkey_hex).card_md.encode()
-    ).hexdigest()
+    assert session.sid_id == "sid_test-agent"
+    assert session.card_id == _hash("card")          # bare hex, no sha256: prefix
+    assert session.acting_hash == _hash("acting")
+    assert session.pubkey.alg == "secp256k1-xonly"
     assert session in pipeline.started  # handed to STT/agent/TTS exactly once
     assert router.active_sessions == (session,)
     assert router.adapter.actions[0]["action"] == "register_session"
@@ -99,9 +111,9 @@ def test_unmapped_did_is_refused_before_audio(mapping, cards):
     assert router.adapter.actions == []    # no PBX session was registered
 
 
-def test_mapped_identity_without_a_card_is_refused_before_audio(mapping, identity):
+def test_mapped_identity_without_a_binding_is_refused_before_audio(mapping, identity):
     pipeline = FakePipeline()
-    router = InboundRouter(mapping, SidCardRegistry(), pipeline=pipeline)
+    router = InboundRouter(mapping, AgentBindingRegistry(), pipeline=pipeline)
 
     with pytest.raises(UnboundIdentityError):
         router.route("+15550100100")
@@ -149,54 +161,34 @@ def test_router_requires_mapping_and_registry(cards, mapping):
         InboundRouter(mapping, [])  # type: ignore[arg-type]
 
 
-# -- SID/CARD registry rules ----------------------------------------------
-
-
-def test_registry_rejects_duplicate_bindings_and_extra_fields(identity):
-    other = Identity.generate()
-    duplicate = [
-        {"agent_pubkey_hex": identity.pubkey_hex, "sid": "sid:a", "card_md": "# A"},
-        {"agent_pubkey_hex": identity.pubkey_hex, "sid": "sid:b", "card_md": "# B"},
-    ]
-    with pytest.raises(ValueError):
-        SidCardRegistry(duplicate)
-
-    # Credential-shaped or unexpected fields fail closed, as with the DID mapping.
-    with pytest.raises(ValueError):
-        SidCardRegistry([{
-            "agent_pubkey_hex": other.pubkey_hex,
-            "sid": "sid:c",
-            "card_md": "# C",
-            "nsec": "nsec1shouldneverbelikethis",
-        }])
-
-
-def test_card_id_is_the_documented_sha256_hash(identity):
-    card = SidCard(agent_pubkey_hex=identity.pubkey_hex, sid="sid:x", card_md="# X\n")
-    assert card.card_id == "sha256:" + hashlib.sha256(b"# X\n").hexdigest()
-    assert card.to_dict()["card_id"] == card.card_id
-    assert card.to_dict()["agent_npub"] == identity.npub
-    with pytest.raises(SipConfigError):
-        SidCard(agent_pubkey_hex=identity.pubkey_hex, sid="", card_md="# X")
-    with pytest.raises(SipConfigError):
-        SidCard(agent_pubkey_hex=identity.pubkey_hex, sid="sid:x", card_md="  ")
+# -- binding fixture -------------------------------------------------------
 
 
 def test_shipped_fixtures_cover_every_mapped_did():
     mapping = load_did_mapping(DID_FIXTURE)
-    cards = load_sid_cards(CARD_FIXTURE)
+    bindings = load_agent_bindings(BINDING_FIXTURE)
 
-    assert len(mapping) == 2 and len(cards) == 2
-    assert mapping.resolve("+15550100100").agent_pubkey_hex in cards
-    assert mapping.resolve("+15550100101").agent_pubkey_hex in cards
-    # Public references only: fixtures carry no credentials.
-    for entry in cards.to_dicts():
-        assert set(entry) == {"agent_pubkey_hex", "sid", "card_id", "agent_npub"}
+    assert len(mapping) == 2 and len(bindings) == 2
+    for did in ("+15550100100", "+15550100101"):
+        route = mapping.resolve(did)
+        binding = bindings.lookup(route.agent_pubkey_hex)
+        assert binding.agent_pubkey_hex == route.agent_pubkey_hex
+        assert binding.sid_id.startswith("sid_")
+        assert binding.acting_hash == binding.acting_hash.lower()
+        assert "sha256:" not in binding.acting_hash
+
+    # Public references only: no card body, no credentials in a record.
+    for record in bindings.to_records():
+        assert set(record) <= {
+            "sid_id", "card_id", "acting_hash", "pubkey", "door",
+            "issued_at", "expires_at", "signer_pubkey", "signature", "carrier",
+        }
+        assert record["door"] == "telephone"
 
 
-def test_sid_cards_json_must_be_a_list():
+def test_binding_fixture_must_be_a_list():
     with pytest.raises(ValueError):
-        SidCardRegistry.from_json_text(json.dumps({"not": "a list"}))
+        AgentBindingRegistry.from_json_text(json.dumps({"not": "a list"}))
 
 
 def test_loopback_example_runs_from_the_repo_root(subprocess_env):

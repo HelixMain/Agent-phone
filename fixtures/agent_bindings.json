@@ -1,0 +1,26 @@
+[
+  {
+    "sid_id": "sid_demo-voice-a",
+    "card_id": "a42099650e5c251e0967fb448103cea2fd69e3cb1d000b7cc22352c2832dfb52",
+    "acting_hash": "79b8d3867ba87ad4ac71612ab584f0ede2f0e760349f29ef1daf271e04b8be4f",
+    "pubkey": {
+      "alg": "secp256k1-xonly",
+      "encoding": "hex",
+      "value": "aabfe5b8b1b76d1794e4865fea755f652cdbe10b412df6d86a2f12002c432589"
+    },
+    "door": "telephone",
+    "issued_at": 1765660000
+  },
+  {
+    "sid_id": "sid_demo-voice-b",
+    "card_id": "d7c5e6a38eea7409afbd5375780f8b59802e7d54b77d31713b4e8c6eaa4f5b57",
+    "acting_hash": "64e1377e9c0e7c06fcacc44527ad398085e4c3c546ea2b370d3f9aff63de0dc3",
+    "pubkey": {
+      "alg": "secp256k1-xonly",
+      "encoding": "hex",
+      "value": "3ad81a52d564f6b04eaa37ffaac4fdd80f42c21fe18b7ba52d477ccc06da72ee"
+    },
+    "door": "telephone",
+    "issued_at": 1765660000
+  }
+]

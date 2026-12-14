@@ -7,9 +7,10 @@ Runs from the repo root without any PBX, carrier or carrier credentials::
 Contract shown here
 
 - Load ``fixtures/did_routes.json`` (DID -> agent pubkey) and
-  ``fixtures/sid_cards.json`` (pubkey -> SID + Card.md hash).
-- A mapped DID creates a ringing ``SipSession`` whose ``sid`` and ``card_id``
-  are the routed agent's own binding.
+  ``fixtures/agent_bindings.json`` (``helix.agent-identity-binding/1``
+  records: SID id, card id, acting hash, declared pubkey).
+- A mapped DID creates a ringing ``SipSession`` whose ``sid_id``,
+  ``card_id``, ``acting_hash`` and ``pubkey`` come from that binding block.
 - An unmapped DID raises ``UnmappedDidError`` and is refused before any audio
   or pipeline work; there is no default agent.
 - A mapped DID whose identity has no card raises ``UnboundIdentityError`` and
@@ -27,13 +28,8 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from agent_phone import UnmappedDidError, load_did_mapping  # noqa: E402
-from agent_phone.inbound import (  # noqa: E402
-    InboundRouter,
-    SidCardRegistry,
-    UnboundIdentityError,
-    load_sid_cards,
-)
+from agent_phone import UnmappedDidError, load_agent_bindings, load_did_mapping  # noqa: E402
+from agent_phone.inbound import InboundRouter  # noqa: E402
 
 FIXTURE_DIR = REPO_ROOT / "fixtures"
 
@@ -47,7 +43,12 @@ class RecordingPipeline:
 
     def start_call(self, session) -> object:
         self.started.append(
-            {"session_id": session.session_id, "sid": session.sid, "card_id": session.card_id}
+            {
+                "session_id": session.session_id,
+                "sid_id": session.sid_id,
+                "card_id": session.card_id,
+                "acting_hash": session.acting_hash,
+            }
         )
         return {"session_id": session.session_id}
 
@@ -57,17 +58,18 @@ class RecordingPipeline:
 
 def main() -> int:
     mapping = load_did_mapping(FIXTURE_DIR / "did_routes.json")
-    cards = load_sid_cards(FIXTURE_DIR / "sid_cards.json")
+    bindings = load_agent_bindings(FIXTURE_DIR / "agent_bindings.json")
     pipeline = RecordingPipeline()
-    router = InboundRouter(mapping, cards, pipeline=pipeline)
+    router = InboundRouter(mapping, bindings, pipeline=pipeline)
 
     session = router.route("+15550100100")
     print(json.dumps({
         "action": "accept",
         "session_id": session.session_id,
         "did": session.did,
-        "sid": session.sid,
+        "sid_id": session.sid_id,
         "card_id": session.card_id,
+        "acting_hash": session.acting_hash,
         "agent_npub": session.agent_npub,
         "state": session.state.value,
     }, indent=2))

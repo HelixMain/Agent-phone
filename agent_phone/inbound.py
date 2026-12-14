@@ -1,23 +1,24 @@
-"""Loopback inbound routing: mapped DID -> SID/CARD-bound session -> pipeline.
+"""Loopback inbound routing: mapped DID -> bound session -> voice pipeline.
 
 Layer-3 glue between the telephony adapter and the shared voice pipeline:
 
-    inbound DID --(DidMapping)--> agent pubkey --(SidCardRegistry)--> SID + CARD
-                                                          |
-                                                          v
-                                              SipSession (ringing)
-                                                          |
-                                            VoicePipelinePort.start_call
+    inbound DID --(DidMapping)--> agent pubkey --(AgentBindingRegistry)--> binding
+                                                                  |
+                                                                  v
+                                                      SipSession (ringing)
+                                                                  |
+                                                VoicePipelinePort.start_call
 
-Two refusals happen *before* any audio or pipeline work:
+Refusals happen *before* any audio or pipeline work:
 
 - unmapped DID -> :class:`~agent_phone.did_mapping.UnmappedDidError`
-- mapped DID whose identity has no SID/CARD -> :class:`UnboundIdentityError`
+- mapped DID with no ``helix.agent-identity-binding/1`` record, an expired
+  record, or a record for another door -> :class:`UnboundIdentityError`
 
-The SID/CARD fixture only holds public references: the agent pubkey, the
-identity-binding service's ``sid`` and the agent's Card.md text (whose hash
-is the ``card_id``). No keys and no credentials live here; the same
-fail-closed field rules as the DID mapping apply.
+The binding block is explicit per tenant (``sid_id``, ``card_id``,
+``acting_hash``, declared pubkey); nothing is parsed out of Card.md at call
+time. No keys and no credentials live in a record; the same fail-closed field
+rules as the DID mapping apply.
 """
 from __future__ import annotations
 
@@ -25,19 +26,15 @@ import json
 import pathlib
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping as MappingABC
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol, runtime_checkable
 
 import minipae
 
-from .did_mapping import (
-    DidMapping,
-    UnmappedDidError,
-    normalize_did,
-    normalize_pubkey_hex,
-)
+from .binding import AgentBinding, AgentBindingRegistry, load_agent_bindings
+from .did_mapping import DidMapping, UnmappedDidError, normalize_did
 from .sip_adapter import (
     FreeSwitchAdapter,
     SipConfigError,
@@ -46,138 +43,19 @@ from .sip_adapter import (
     SipSessionError,
     TelephonyAdapter,
     UnboundIdentityError,
-    card_id_for,
-    validate_sid,
 )
 
 __all__ = [
-    "SidCard",
-    "SidCardRegistry",
+    "AgentBinding",
+    "AgentBindingRegistry",
     "VoicePipelinePort",
     "CallRecord",
     "CallLog",
     "InboundRouter",
-    "load_sid_cards",
+    "load_agent_bindings",
     "UnmappedDidError",
     "UnboundIdentityError",
 ]
-
-_ALLOWED_CARD_KEYS = {"agent_pubkey_hex", "pubkey_hex", "sid", "card_md"}
-
-
-@dataclass(frozen=True)
-class SidCard:
-    """One agent's public identity binding: pubkey -> SID + Card.md hash.
-
-    ``card_md`` is the agent's public Card.md document; ``card_id`` is its
-    content hash, which is what a session and a call record carry.
-    """
-
-    agent_pubkey_hex: str
-    sid: str
-    card_md: str
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "agent_pubkey_hex", normalize_pubkey_hex(self.agent_pubkey_hex))
-        object.__setattr__(self, "sid", validate_sid(self.sid))
-        if not isinstance(self.card_md, str) or not self.card_md.strip():
-            raise SipConfigError("card_md must be a non-empty Card.md document")
-        card_id_for(self.card_md)  # validates hashability/shape early
-
-    @property
-    def card_id(self) -> str:
-        return card_id_for(self.card_md)
-
-    @property
-    def agent_npub(self) -> str:
-        return minipae.npub_encode(bytes.fromhex(self.agent_pubkey_hex))
-
-    def to_dict(self) -> dict:
-        return {
-            "agent_pubkey_hex": self.agent_pubkey_hex,
-            "sid": self.sid,
-            "card_id": self.card_id,
-            "agent_npub": self.agent_npub,
-        }
-
-
-def _card_from_entry(entry: object) -> SidCard:
-    if isinstance(entry, SidCard):
-        return entry
-    if not isinstance(entry, MappingABC):
-        raise ValueError("SID/CARD entries must be objects with agent_pubkey_hex/sid/card_md")
-    unknown = set(entry) - _ALLOWED_CARD_KEYS
-    if unknown:
-        # Fail closed: keys and carrier credentials never live in this fixture.
-        raise ValueError(
-            f"SID/CARD entry has unsupported fields {sorted(unknown)}; "
-            "bindings carry public identifiers only, never credentials"
-        )
-    pubkey_hex = entry.get("agent_pubkey_hex", entry.get("pubkey_hex"))
-    if pubkey_hex is None or "sid" not in entry or "card_md" not in entry:
-        raise ValueError("SID/CARD entry requires agent_pubkey_hex, sid and card_md")
-    return SidCard(
-        agent_pubkey_hex=pubkey_hex,
-        sid=entry["sid"],
-        card_md=entry["card_md"],
-    )
-
-
-class SidCardRegistry:
-    """Immutable pubkey -> SidCard map; unknown identities fail closed."""
-
-    def __init__(self, cards: Iterable[SidCard | MappingABC] = ()):
-        by_pubkey: dict[str, SidCard] = {}
-        for entry in cards:
-            card = _card_from_entry(entry)
-            if card.agent_pubkey_hex in by_pubkey:
-                raise ValueError(
-                    f"duplicate SID/CARD binding for {card.agent_pubkey_hex}"
-                )
-            by_pubkey[card.agent_pubkey_hex] = card
-        self._by_pubkey = by_pubkey
-
-    @classmethod
-    def from_dicts(cls, entries: Iterable[MappingABC]) -> "SidCardRegistry":
-        return cls(entries)
-
-    @classmethod
-    def from_json_text(cls, text: str) -> "SidCardRegistry":
-        data = json.loads(text)
-        if not isinstance(data, list):
-            raise ValueError("SID/CARD JSON must be a list of binding objects")
-        return cls(data)
-
-    @classmethod
-    def from_json_file(cls, path: str | pathlib.Path) -> "SidCardRegistry":
-        return cls.from_json_text(pathlib.Path(path).read_text(encoding="utf-8"))
-
-    def lookup(self, agent_pubkey_hex: str) -> SidCard:
-        """Return the binding for a pubkey, or raise UnboundIdentityError."""
-        normalized = normalize_pubkey_hex(agent_pubkey_hex)
-        try:
-            return self._by_pubkey[normalized]
-        except KeyError:
-            raise UnboundIdentityError(
-                f"no SID/CARD binding for agent {normalized}"
-            ) from None
-
-    def __contains__(self, agent_pubkey_hex: object) -> bool:
-        try:
-            return normalize_pubkey_hex(agent_pubkey_hex) in self._by_pubkey  # type: ignore[arg-type]
-        except ValueError:
-            return False
-
-    def __len__(self) -> int:
-        return len(self._by_pubkey)
-
-    def to_dicts(self) -> list[dict]:
-        return [self._by_pubkey[k].to_dict() for k in sorted(self._by_pubkey)]
-
-
-def load_sid_cards(path: str | pathlib.Path) -> SidCardRegistry:
-    """Load a SID/CARD fixture from JSON (fail closed on any error)."""
-    return SidCardRegistry.from_json_file(path)
 
 
 @runtime_checkable
@@ -209,8 +87,8 @@ class CallRecord:
     """One inbound call or refusal, as a usage/accounting fact.
 
     Records carry public identifiers and timings only: no SDP, no audio, no
-    credentials. A refusal has ``agent_pubkey_hex``/``sid`` set only when the
-    DID routed and the identity binding was the thing that failed.
+    credentials. A refusal has ``agent_pubkey_hex``/``sid_id`` set only when
+    the DID routed and the identity binding was the thing that failed.
     """
 
     call_id: str
@@ -220,8 +98,9 @@ class CallRecord:
     outcome: str
     ended_at: float | None = None
     agent_pubkey_hex: str | None = None
-    sid: str | None = None
+    sid_id: str | None = None
     card_id: str | None = None
+    acting_hash: str | None = None
     detail: str | None = None
 
     @property
@@ -247,8 +126,9 @@ class CallRecord:
             "did": self.did,
             "agent_pubkey_hex": self.agent_pubkey_hex,
             "agent_npub": self.agent_npub,
-            "sid": self.sid,
+            "sid_id": self.sid_id,
             "card_id": self.card_id,
+            "acting_hash": self.acting_hash,
             "started_at": _iso(self.started_at),
             "ended_at": _iso(self.ended_at),
             "duration_s": round(self.duration_s, 3),
@@ -313,15 +193,15 @@ class CallLog:
 class InboundRouter:
     """Accept or refuse an inbound call, then own the session lifecycle.
 
-    Mapping and SID/CARD lookups both fail closed; a refused DID never
-    creates a session, never reaches the voice pipeline, and (once logging is
-    enabled) is still recorded as a refusal.
+    Mapping and binding lookups both fail closed; a refused DID never creates
+    a session, never reaches the voice pipeline, and is still recorded as a
+    refusal.
     """
 
     def __init__(
         self,
         mapping: DidMapping,
-        cards: SidCardRegistry,
+        bindings: AgentBindingRegistry,
         adapter: TelephonyAdapter | None = None,
         pipeline: VoicePipelinePort | None = None,
         log: CallLog | None = None,
@@ -330,12 +210,12 @@ class InboundRouter:
     ):
         if not isinstance(mapping, DidMapping):
             raise SipConfigError("InboundRouter requires a DidMapping")
-        if not isinstance(cards, SidCardRegistry):
-            raise SipConfigError("InboundRouter requires a SidCardRegistry")
+        if not isinstance(bindings, AgentBindingRegistry):
+            raise SipConfigError("InboundRouter requires an AgentBindingRegistry")
         if log is not None and not isinstance(log, CallLog):
             raise SipConfigError("log must be a CallLog or None")
         self._mapping = mapping
-        self._cards = cards
+        self._bindings = bindings
         self._clock = clock or time.time
         if adapter is not None:
             self._adapter: TelephonyAdapter = adapter
@@ -355,6 +235,10 @@ class InboundRouter:
     @property
     def log(self) -> CallLog:
         return self._log
+
+    @property
+    def bindings(self) -> AgentBindingRegistry:
+        return self._bindings
 
     @property
     def sessions(self) -> tuple[SipSession, ...]:
@@ -408,7 +292,7 @@ class InboundRouter:
             raise
 
         try:
-            card = self._cards.lookup(route.agent_pubkey_hex)  # UnboundIdentityError
+            binding = self._bindings.lookup(route.agent_pubkey_hex, now=at)  # UnboundIdentityError
         except UnboundIdentityError as exc:
             self._log.add(CallRecord(
                 call_id=uuid.uuid4().hex,
@@ -424,9 +308,10 @@ class InboundRouter:
 
         session = SipSession(
             did=route.did,
-            agent_pubkey_hex=route.agent_pubkey_hex,
-            sid=card.sid,
-            card_id=card.card_id,
+            pubkey=binding.pubkey,
+            sid_id=binding.sid_id,
+            card_id=binding.card_id,
+            acting_hash=binding.acting_hash,
             created_at=at,
         )
         self._adapter.register_session(session)
@@ -438,8 +323,9 @@ class InboundRouter:
             started_at=at,
             outcome="in_progress",
             agent_pubkey_hex=session.agent_pubkey_hex,
-            sid=session.sid,
+            sid_id=session.sid_id,
             card_id=session.card_id,
+            acting_hash=session.acting_hash,
         ))
 
         if self._pipeline is not None:

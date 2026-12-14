@@ -3,17 +3,19 @@
 The restart path is synchronous bookkeeping, so these tests assert exactly
 what happens to state, call records, the voice pipeline and late operations.
 """
+import hashlib
 import pathlib
 
 import pytest
 
 from agent_phone import (
+    AgentBinding,
+    AgentBindingRegistry,
     DidMapping,
     Identity,
     InboundRouter,
     InvalidSipStateError,
-    SidCard,
-    SidCardRegistry,
+    PubkeyRef,
     SipCallState,
     UnknownSessionError,
 )
@@ -58,12 +60,18 @@ def mapping(identity):
     return DidMapping([{"did": "+15550100100", "agent_pubkey_hex": identity.pubkey_hex}])
 
 
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 @pytest.fixture()
 def cards(identity):
-    return SidCardRegistry([SidCard(
-        agent_pubkey_hex=identity.pubkey_hex,
-        sid="sid:test-agent",
-        card_md="# Test Agent\n",
+    return AgentBindingRegistry([AgentBinding(
+        sid_id="sid_test-agent",
+        card_id=_hash("card"),
+        acting_hash=_hash("acting"),
+        pubkey=PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex),
+        door="telephone",
     )])
 
 

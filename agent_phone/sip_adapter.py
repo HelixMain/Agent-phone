@@ -37,10 +37,10 @@ routing, logging and recovery layers can be tested without a PBX.
 from __future__ import annotations
 
 import abc
-import hashlib
 import re
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable
@@ -52,7 +52,6 @@ from .did_mapping import (
     DidRoute,
     UnmappedDidError,
     normalize_did,
-    normalize_pubkey_hex,
 )
 
 __all__ = [
@@ -61,6 +60,7 @@ __all__ = [
     "TrunkNotConfiguredError",
     "OutboundBlockedError",
     "SipRoutingError",
+    "IdentityBindingError",
     "UnboundIdentityError",
     "SipSessionError",
     "UnknownSessionError",
@@ -76,18 +76,32 @@ __all__ = [
     "TelephonyAdapter",
     "FreeSwitchAdapter",
     "UnmappedDidError",
+    "PubkeyRef",
+    "SID_ID_GRAMMAR",
+    "HASH_GRAMMAR",
+    "normalize_hash_hex",
+    "validate_sid_id",
     "validate_dtmf",
     "validate_transfer_target",
-    "validate_sid",
-    "card_id_for",
 ]
 
 # DTMF as accepted on a telephone keypad (A-D exist on trunk/special sets).
 _DTMF_RE = re.compile(r"^[0-9A-Da-d*#]+$")
 # Transfer targets are SIP/TEL URIs, never raw numbers with credentials in them.
 _TRANSFER_TARGET_RE = re.compile(r"^(?:sips?|tel):[^\s@]+(?:@[^\s]+)?$")
-_SID_RE = re.compile(r"^[^\s]{1,128}$")
-_CARD_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+# agent-identity-binding/1 (OMO 9cf5108). The SID id is the certificate id
+# verbatim: underscore form, lowercase, digits and hyphens only.
+SID_ID_GRAMMAR = r"^sid_[a-z0-9][a-z0-9-]*$"
+_SID_ID_RE = re.compile(SID_ID_GRAMMAR)
+# Hashes are BARE lowercase hex. The old ``sha256:`` spelling is accepted only
+# as legacy input and is normalised away before storing or comparing.
+HASH_GRAMMAR = r"^[0-9a-f]{64}$"
+_HASH_HEX_RE = re.compile(HASH_GRAMMAR)
+_LEGACY_HASH_PREFIX = "sha256:"
+
+_ALGS = frozenset({"ed25519", "secp256k1-xonly"})
+_ENCODINGS = frozenset({"hex", "bech32"})
 
 
 # -- error taxonomy ---------------------------------------------------------
@@ -111,6 +125,14 @@ class OutboundBlockedError(SipAdapterError):
 
 class SipRoutingError(SipAdapterError):
     """An inbound routing decision failed; the call must be refused."""
+
+
+class IdentityBindingError(SipRoutingError, ValueError):
+    """An agent-identity-binding/1 record is malformed or violates its grammar.
+
+    Also a ``ValueError`` so loaders and callers that already treat bad input
+    as ``ValueError`` keep refusing instead of crashing.
+    """
 
 
 class UnboundIdentityError(SipRoutingError):
@@ -164,46 +186,144 @@ ACTIVE_STATES = frozenset(
 )
 
 
-def _validate_sid(sid: object) -> str:
-    if not isinstance(sid, str):
-        raise SipConfigError("sid must be a string")
-    normalized = sid.strip()
-    if not _SID_RE.match(normalized):
-        raise SipConfigError("sid must be 1-128 non-whitespace characters")
+def validate_sid_id(sid_id: object) -> str:
+    """SID certificate id per agent-identity-binding/1: ``sid_`` underscore form.
+
+    The colon form (``sid:...``) is a different, older spelling and is refused
+    here, naming the grammar the contract expects.
+    """
+    if not isinstance(sid_id, str):
+        raise IdentityBindingError("sid_id must be a string")
+    normalized = sid_id.strip()
+    if not _SID_ID_RE.match(normalized):
+        raise IdentityBindingError(
+            f"invalid sid_id {sid_id!r}: expected {SID_ID_GRAMMAR} "
+            "(the SID certificate id verbatim); the colon form 'sid:...' is "
+            "not accepted"
+        )
     return normalized
 
 
-def validate_sid(sid: object) -> str:
-    """Public SID check used by both the session model and the card registry."""
-    return _validate_sid(sid)
+def normalize_hash_hex(value: object, field: str = "hash") -> str:
+    """Return a bare 64-char lowercase hex hash.
+
+    The legacy ``sha256:`` prefix is accepted as input only; it is stripped
+    before the value is stored or compared, so a prefixed value can never be
+    compared against a bare one by accident.
+    """
+    if not isinstance(value, str):
+        raise IdentityBindingError(f"{field} must be a string")
+    normalized = value.strip().lower()
+    if normalized.startswith(_LEGACY_HASH_PREFIX):
+        normalized = normalized[len(_LEGACY_HASH_PREFIX):]
+    if not _HASH_HEX_RE.match(normalized):
+        raise IdentityBindingError(
+            f"{field} must be {HASH_GRAMMAR} (bare lowercase hex); "
+            "the legacy 'sha256:' prefix is accepted as input and removed"
+        )
+    return normalized
 
 
-def card_id_for(card_md: str) -> str:
-    """Content hash of a Card.md document: ``sha256:`` + 64 lowercase hex."""
-    if not isinstance(card_md, str) or not card_md.strip():
-        raise SipConfigError("card_md must be a non-empty Card.md document")
-    return "sha256:" + hashlib.sha256(card_md.encode("utf-8")).hexdigest()
+@dataclass(frozen=True)
+class PubkeyRef:
+    """A public key with its algorithm and encoding declared (contract D6).
 
+    Declaration makes the value unambiguous: ``alg`` is ``ed25519`` or
+    ``secp256k1-xonly`` (Nostr), ``encoding`` is ``hex`` (bare 64-char hex) or
+    ``bech32`` (an ``npub1...`` for secp256k1, which needs the algorithm).
+    """
 
-def _validate_card_id(card_id: object) -> str:
-    if not isinstance(card_id, str) or not _CARD_ID_RE.match(card_id.strip()):
-        raise SipConfigError("card_id must be 'sha256:' + 64 lowercase hex chars")
-    return card_id.strip()
+    alg: str
+    encoding: str
+    value: str
+
+    def __post_init__(self) -> None:
+        alg = self.alg.strip().lower() if isinstance(self.alg, str) else ""
+        if alg not in _ALGS:
+            raise IdentityBindingError(
+                f"pubkey.alg must be one of {sorted(_ALGS)}, got {self.alg!r}"
+            )
+        encoding = self.encoding.strip().lower() if isinstance(self.encoding, str) else ""
+        if encoding not in _ENCODINGS:
+            raise IdentityBindingError(
+                f"pubkey.encoding must be one of {sorted(_ENCODINGS)}, got {self.encoding!r}"
+            )
+        value = self.value.strip() if isinstance(self.value, str) else ""
+        if encoding == "hex":
+            if not _HASH_HEX_RE.match(value.lower()):
+                raise IdentityBindingError(
+                    "pubkey.value must be 64 lowercase hex chars when encoding is 'hex'"
+                )
+            value = value.lower()
+        else:
+            if alg != "secp256k1-xonly":
+                raise IdentityBindingError(
+                    "bech32 encoding is only supported for secp256k1-xonly keys (npub)"
+                )
+            try:
+                decoded = minipae.npub_decode(value)
+            except Exception as exc:
+                raise IdentityBindingError("pubkey.value is not a valid npub") from exc
+            if len(decoded) != 32:
+                raise IdentityBindingError("bech32 pubkey must decode to 32 bytes")
+            value = value.lower()
+        object.__setattr__(self, "alg", alg)
+        object.__setattr__(self, "encoding", encoding)
+        object.__setattr__(self, "value", value)
+
+    @classmethod
+    def from_dict(cls, obj: object) -> "PubkeyRef":
+        if isinstance(obj, PubkeyRef):
+            return obj
+        if not isinstance(obj, Mapping):
+            raise IdentityBindingError(
+                "pubkey must be an object {alg, encoding, value}, never a bare hex string"
+            )
+        unknown = set(obj) - {"alg", "encoding", "value"}
+        if unknown:
+            raise IdentityBindingError(f"pubkey has unsupported fields {sorted(unknown)}")
+        try:
+            return cls(alg=obj["alg"], encoding=obj["encoding"], value=obj["value"])
+        except KeyError as exc:
+            raise IdentityBindingError(
+                f"pubkey is missing field {exc.args[0]!r}"
+            ) from None
+
+    @property
+    def raw(self) -> bytes:
+        if self.encoding == "hex":
+            return bytes.fromhex(self.value)
+        return minipae.npub_decode(self.value)
+
+    @property
+    def hex(self) -> str:
+        return self.raw.hex()
+
+    @property
+    def npub(self) -> str:
+        if self.alg != "secp256k1-xonly":
+            raise IdentityBindingError("npub only exists for secp256k1-xonly keys")
+        return self.value if self.encoding == "bech32" else minipae.npub_encode(self.raw)
+
+    def to_dict(self) -> dict:
+        return {"alg": self.alg, "encoding": self.encoding, "value": self.value}
 
 
 @dataclass
 class SipSession:
-    """One inbound call, bound to exactly one agent identity, SID and CARD.
+    """One inbound call, bound to one agent-identity-binding/1 record.
 
-    ``sid`` is the identity-binding service's stable identifier and
-    ``card_id`` is the content hash of that agent's Card.md. Both are public
-    references: this object carries no keys and no credentials.
+    ``sid_id`` is the SID certificate id, ``card_id`` and ``acting_hash`` are
+    bare lowercase hex, and ``pubkey`` declares its algorithm and encoding.
+    Every value comes from the tenant's explicit binding block; nothing is
+    parsed out of Card.md at call time. Public references only, no keys.
     """
 
     did: str
-    agent_pubkey_hex: str
-    sid: str
+    pubkey: PubkeyRef
+    sid_id: str
     card_id: str
+    acting_hash: str
     session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     direction: str = "inbound"
     state: SipCallState = SipCallState.RINGING
@@ -216,19 +336,42 @@ class SipSession:
 
     def __post_init__(self) -> None:
         self.did = normalize_did(self.did)
-        self.agent_pubkey_hex = normalize_pubkey_hex(self.agent_pubkey_hex)
-        self.sid = _validate_sid(self.sid)
-        self.card_id = _validate_card_id(self.card_id)
+        if not isinstance(self.pubkey, PubkeyRef):
+            raise IdentityBindingError(
+                "pubkey must be a PubkeyRef {alg, encoding, value}, not a bare string"
+            )
+        self.sid_id = validate_sid_id(self.sid_id)
+        self.card_id = normalize_hash_hex(self.card_id, "card_id")
+        self.acting_hash = normalize_hash_hex(self.acting_hash, "acting_hash")
         if self.direction != "inbound":
             raise SipConfigError("only inbound sessions are created in this repo")
 
     @property
+    def sid(self) -> str:
+        """Alias for ``sid_id`` (the field the contract names)."""
+        return self.sid_id
+
+    @property
     def agent_pubkey(self) -> bytes:
-        return bytes.fromhex(self.agent_pubkey_hex)
+        return self.pubkey.raw
+
+    @property
+    def agent_pubkey_hex(self) -> str:
+        return self.pubkey.hex
 
     @property
     def agent_npub(self) -> str:
-        return minipae.npub_encode(self.agent_pubkey)
+        return self.pubkey.npub
+
+    @property
+    def binding(self) -> dict:
+        """The session's identity binding, in contract field names."""
+        return {
+            "sid_id": self.sid_id,
+            "card_id": self.card_id,
+            "acting_hash": self.acting_hash,
+            "pubkey": self.pubkey.to_dict(),
+        }
 
     @property
     def active(self) -> bool:

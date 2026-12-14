@@ -12,6 +12,9 @@ from agent_phone import DidMapping, Identity
 from agent_phone.sip_adapter import (
     ACTIVE_STATES,
     DtmfEvent,
+    IdentityBindingError,
+    PubkeyRef,
+    SID_ID_GRAMMAR,
     FreeSwitchAdapter,
     InvalidSipStateError,
     OutboundBlockedError,
@@ -33,16 +36,21 @@ from agent_phone.sip_adapter import (
 )
 
 
-def _card_id(text: str) -> str:
-    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _pubkey(identity: Identity) -> PubkeyRef:
+    return PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex)
 
 
 def _session(identity: Identity, did="+15550100100", state=SipCallState.RINGING) -> SipSession:
     session = SipSession(
         did=did,
-        agent_pubkey_hex=identity.pubkey_hex,
-        sid="sid:demo-voice-a",
-        card_id=_card_id("# Agent A card"),
+        pubkey=_pubkey(identity),
+        sid_id="sid_demo-voice-a",
+        card_id=_hash("# Agent A card"),
+        acting_hash=_hash("acting-a"),
     )
     session.state = state
     return session
@@ -174,19 +182,54 @@ def test_active_states_are_exactly_ringing_answered_held():
 
 
 def test_session_binding_fields_are_validated(identity):
-    with pytest.raises(SipConfigError):
-        SipSession(did="+15550100100", agent_pubkey_hex=identity.pubkey_hex,
-                   sid="  ", card_id=_card_id("card"))
-    with pytest.raises(SipConfigError):
-        SipSession(did="+15550100100", agent_pubkey_hex=identity.pubkey_hex,
-                   sid="sid:demo", card_id="not-a-hash")
+    pubkey = _pubkey(identity)
+    with pytest.raises(IdentityBindingError, match=SID_ID_GRAMMAR.replace("^","").replace("$","")):
+        SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid:demo",
+                   card_id=_hash("card"), acting_hash=_hash("acting"))
+    with pytest.raises(IdentityBindingError):
+        SipSession(did="+15550100100", pubkey=pubkey, sid_id="sid_demo",
+                   card_id="not-a-hash", acting_hash=_hash("acting"))
     with pytest.raises(ValueError):
-        SipSession(did="5550100", agent_pubkey_hex=identity.pubkey_hex,
-                   sid="sid:demo", card_id=_card_id("card"))
-    session = SipSession(did="+1 555-010-0100", agent_pubkey_hex=identity.pubkey_hex,
-                         sid="sid:demo", card_id=_card_id("card"))
+        SipSession(did="5550100", pubkey=pubkey, sid_id="sid_demo",
+                   card_id=_hash("card"), acting_hash=_hash("acting"))
+    with pytest.raises(IdentityBindingError):
+        SipSession(did="+15550100100", pubkey=identity.pubkey_hex,  # bare string, D6
+                   sid_id="sid_demo", card_id=_hash("card"), acting_hash=_hash("acting"))
+    session = SipSession(did="+1 555-010-0100", pubkey=pubkey, sid_id="sid_demo",
+                         card_id=_hash("card"), acting_hash=_hash("acting"))
     assert session.did == "+15550100100"
     assert session.agent_npub.startswith("npub1")
+    assert session.agent_pubkey_hex == identity.pubkey_hex
+    assert session.sid == "sid_demo"  # alias for sid_id
+    assert session.binding["sid_id"] == "sid_demo"
+    assert session.binding["pubkey"]["alg"] == "secp256k1-xonly"
+
+
+def test_legacy_sha256_hash_input_is_normalised_to_bare_hex(identity):
+    raw = _hash("card")
+    session = SipSession(
+        did="+15550100100", pubkey=_pubkey(identity), sid_id="sid_demo",
+        card_id="sha256:" + raw, acting_hash="SHA256:" + _hash("acting").upper(),
+    )
+    assert session.card_id == raw
+    assert session.acting_hash == _hash("acting")
+
+
+def test_pubkey_ref_declares_algorithm_and_encoding(identity):
+    hex_ref = PubkeyRef(alg="secp256k1-xonly", encoding="hex", value=identity.pubkey_hex)
+    npub_ref = PubkeyRef(alg="secp256k1-xonly", encoding="bech32", value=identity.npub)
+    assert hex_ref.hex == identity.pubkey_hex
+    assert npub_ref.hex == identity.pubkey_hex  # same key, two encodings
+    assert hex_ref.npub == identity.npub
+    assert hex_ref.to_dict() == {
+        "alg": "secp256k1-xonly", "encoding": "hex", "value": identity.pubkey_hex,
+    }
+    with pytest.raises(IdentityBindingError, match="alg"):
+        PubkeyRef(alg="rsa", encoding="hex", value=identity.pubkey_hex)
+    with pytest.raises(IdentityBindingError, match="64 lowercase hex"):
+        PubkeyRef(alg="ed25519", encoding="hex", value="xyz")
+    with pytest.raises(IdentityBindingError, match="npub"):
+        PubkeyRef(alg="secp256k1-xonly", encoding="bech32", value="not-an-npub")
 
 
 # -- DTMF ------------------------------------------------------------------
@@ -238,6 +281,7 @@ def test_trunk_config_carries_a_reference_never_a_secret():
 def test_error_taxonomy_is_fail_closed_and_stable():
     assert issubclass(TrunkNotConfiguredError, SipConfigError)
     assert issubclass(SipConfigError, SipAdapterError)
+    assert issubclass(IdentityBindingError, SipRoutingError)
     assert issubclass(UnboundIdentityError, SipRoutingError)
     assert issubclass(SipRoutingError, SipAdapterError)
     assert issubclass(UnknownSessionError, SipSessionError)

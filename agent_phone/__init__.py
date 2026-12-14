@@ -41,14 +41,16 @@ from .did_mapping import (
     normalize_did,
     normalize_pubkey_hex,
 )
+from .binding import (
+    AgentBinding,
+    AgentBindingRegistry,
+    load_agent_bindings,
+)
 from .inbound import (
     CallLog,
     CallRecord,
     InboundRouter,
-    SidCard,
-    SidCardRegistry,
     VoicePipelinePort,
-    load_sid_cards,
 )
 from .presence import build_relay_list, build_heartbeat, HeartbeatLoop
 from .voicemail import build_voicemail_engram
@@ -68,6 +70,12 @@ from .sip_adapter import (
     SipSession,
     SipSessionError,
     SipTransferError,
+    IdentityBindingError,
+    PubkeyRef,
+    SID_ID_GRAMMAR,
+    HASH_GRAMMAR,
+    normalize_hash_hex,
+    validate_sid_id,
     TelephonyAdapter,
     TrunkConfig,
     TrunkNotConfiguredError,
@@ -148,10 +156,16 @@ __all__ = [
     "InboundRouter",
     "CallLog",
     "CallRecord",
-    "SidCard",
-    "SidCardRegistry",
+    "AgentBinding",
+    "AgentBindingRegistry",
     "VoicePipelinePort",
-    "load_sid_cards",
+    "load_agent_bindings",
+    "IdentityBindingError",
+    "PubkeyRef",
+    "SID_ID_GRAMMAR",
+    "HASH_GRAMMAR",
+    "normalize_hash_hex",
+    "validate_sid_id",
     "build_relay_list",
     "build_heartbeat",
     "HeartbeatLoop",
