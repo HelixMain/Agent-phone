@@ -72,6 +72,7 @@ fingerprint() {
     echo
     echo "### $stage: identity/binding fingerprint"
     echo "    $ $VENV/bin/python scripts/identity_fingerprint.py"
+    mkdir -p "$SRC/scripts"  # the previous revision may predate scripts/
     cp "$REPO_ROOT/scripts/identity_fingerprint.py" "$SRC/scripts/identity_fingerprint.py"
     (cd "$SRC" && "$VENV/bin/python" scripts/identity_fingerprint.py) >"$out" 2>"$LOGS/step-$STEP.log"
     local code=$?
