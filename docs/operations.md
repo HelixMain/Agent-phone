@@ -36,8 +36,8 @@ python3 -m venv .venv
 ```
 
 Expected in a fresh venv without the optional Reticulum extras:
-`188 passed, 6 skipped`. With `rns`/`lxmf` installed (see `requirements.txt`)
-the six Reticulum tests run too: `194 passed`.
+`200 passed, 6 skipped`. With `rns`/`lxmf` installed (see `requirements.txt`)
+the six Reticulum tests run too: `206 passed`.
 
 Notes:
 

@@ -197,8 +197,8 @@ python3 -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-- Expected without the optional Reticulum extras: `188 passed, 6 skipped`.
-  With `rns`/`lxmf` installed: `194 passed`. `requirements.txt` holds only
+- Expected without the optional Reticulum extras: `200 passed, 6 skipped`.
+  With `rns`/`lxmf` installed: `206 passed`. `requirements.txt` holds only
   those optional off-grid extras; the core does not need them.
 - Installing `agent-phone` itself (`pip install -e .`) is a required step,
   not an optional one.
